@@ -154,6 +154,11 @@ impl Sheet {
         self
     }
 
+    /// Replaces the merged ranges, e.g. after lines moved.
+    pub(crate) fn set_merges(&mut self, merges: Vec<(CellPos, CellPos)>) {
+        self.merges = merges;
+    }
+
     /// Merged cell ranges as (top left, bottom right).
     pub fn merges(&self) -> &[(CellPos, CellPos)] {
         &self.merges

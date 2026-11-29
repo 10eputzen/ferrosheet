@@ -345,6 +345,19 @@ impl EditSession {
                 formulas.insert((r, c), f);
             }
         }
+        // The model moves merged ranges with inserted and deleted lines.
+        let merges = ws.merged_cells.iter().filter_map(|m| {
+            let (r, c) = (
+                u32::try_from(m.row - 1).ok()?,
+                u32::try_from(m.column - 1).ok()?,
+            );
+            let (r1, c1) = (
+                u32::try_from(m.last_row() - 1).ok()?,
+                u32::try_from(m.last_column() - 1).ok()?,
+            );
+            Some((CellPos::new(r, c), CellPos::new(r1, c1)))
+        });
+        out.set_merges(merges.collect());
         (out, formulas)
     }
 
@@ -1200,6 +1213,26 @@ mod tests {
         s.undo();
         assert!(s.take_moved().is_empty());
         assert_eq!(s.formula(0, 2, 1), None);
+    }
+
+    #[test]
+    fn merged_cells_move_with_inserted_and_deleted_lines() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/styles.xlsx");
+        let mut s = EditSession::open_xlsx(&path, Locale::German).unwrap();
+        let title = |r, c| Some((CellPos::new(r, c), CellPos::new(r, c + 1)));
+        assert_eq!(s.snapshot(0).0.merged(0, 1), title(0, 0));
+
+        s.insert_lines(0, Lines::Rows, 0, 2).unwrap();
+        let sheet = s.snapshot(0).0;
+        assert_eq!(sheet.merged(0, 0), None);
+        assert_eq!(sheet.merged(2, 1), title(2, 0));
+
+        s.insert_lines(0, Lines::Cols, 0, 1).unwrap();
+        assert_eq!(s.snapshot(0).0.merged(2, 2), title(2, 1));
+
+        assert!(s.undo());
+        assert!(s.undo());
+        assert_eq!(s.snapshot(0).0.merged(0, 1), title(0, 0));
     }
 
     #[test]
