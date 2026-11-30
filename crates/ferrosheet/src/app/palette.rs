@@ -188,6 +188,7 @@ impl App {
         }
         #[cfg(any(windows, target_os = "linux"))]
         add(file, text::set_default(), "", Cmd::Register);
+        add(file, text::settings(), "", Cmd::Settings);
         add(help, text::about(), "", Cmd::About);
         add(file, text::exit(), "", Cmd::Exit);
         out

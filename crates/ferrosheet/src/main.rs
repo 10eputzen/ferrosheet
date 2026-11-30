@@ -11,6 +11,7 @@ mod register;
 #[path = "register_linux.rs"]
 mod register;
 mod rows;
+mod settings;
 mod text;
 mod update;
 
