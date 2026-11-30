@@ -5,8 +5,9 @@ use std::collections::HashMap;
 use calamine::{FillPattern, FontStyle, HorizontalAlignment, Style, StyleRange};
 
 use crate::CellPos;
+use crate::layout::{chars_to_px, points_to_px};
 use crate::sheet::FileStyles;
-use crate::{CellStyle, HAlign};
+use crate::{CellStyle, HAlign, Layout};
 
 /// What ferrosheet shows of a file's cell format.
 pub(crate) fn convert(style: &Style) -> CellStyle {
@@ -125,40 +126,46 @@ pub(crate) fn merges(dims: Vec<calamine::Dimensions>) -> Vec<(CellPos, CellPos)>
         .collect()
 }
 
-/// Merged ranges of sheet `idx` of an `.xlsx`, found by scanning the sheet part for
-/// `mergeCell` tags. Much cheaper than parsing the sheet's XML a second time, which
-/// matters for big sheets. Empty when the part cannot be read.
-pub(crate) fn xlsx_merges(path: &std::path::Path, idx: usize) -> Vec<(CellPos, CellPos)> {
+/// What a scan of an `.xlsx` sheet part finds besides the cells.
+#[derive(Default)]
+pub(crate) struct XlsxExtras {
+    pub merges: Vec<(CellPos, CellPos)>,
+    pub layout: Layout,
+}
+
+/// Merged ranges, column widths and row heights of sheet `idx` of an `.xlsx`, found by
+/// scanning the sheet part for their tags. Much cheaper than parsing the sheet's XML a
+/// second time, which matters for big sheets. `limit` stops after that many bytes (the
+/// column widths sit before the cells). Empty when the part cannot be read.
+pub(crate) fn xlsx_extras(path: &std::path::Path, idx: usize, limit: Option<usize>) -> XlsxExtras {
     use std::io::Read;
+    let mut out = XlsxExtras::default();
     let Some((mut zip, parts)) = crate::frozen::sheet_parts(path) else {
-        return Vec::new();
+        return out;
     };
     let Some(Some(part)) = parts.get(idx) else {
-        return Vec::new();
+        return out;
     };
     let Ok(mut entry) = zip.by_name(part) else {
-        return Vec::new();
+        return out;
     };
-    let tag = regex::bytes::Regex::new(r"<(?:\w+:)?mergeCell\s[^>]*>").expect("valid regex");
-    let mut out = Vec::new();
+    let tag = regex::bytes::Regex::new(r"<(?:\w+:)?(?:mergeCell|row|col|sheetFormatPr)\s[^>]*>")
+        .expect("valid regex");
+    let mut sizes = XlsxSizes::default();
+    let mut read = 0;
     let mut buf: Vec<u8> = Vec::with_capacity(1 << 20);
     let mut chunk = vec![0u8; 1 << 20];
-    loop {
+    while limit.is_none_or(|l| read < l) {
         let n = match entry.read(&mut chunk) {
             Ok(0) | Err(_) => break,
             Ok(n) => n,
         };
+        read += n;
         buf.extend_from_slice(&chunk[..n]);
         let mut done = 0;
         for m in tag.find_iter(&buf) {
-            let range = std::str::from_utf8(m.as_bytes())
-                .ok()
-                .and_then(|t| crate::frozen::attr(t, "ref"))
-                .and_then(|r| crate::parse_reference(&r));
-            if let Some((None, a, b)) = range
-                && a != b
-            {
-                out.push((a, b));
+            if let Ok(t) = std::str::from_utf8(m.as_bytes()) {
+                sizes.tag(t, &mut out.merges);
             }
             done = m.end();
         }
@@ -169,5 +176,79 @@ pub(crate) fn xlsx_merges(path: &std::path::Path, idx: usize) -> Vec<(CellPos, C
         };
         buf.drain(..keep_from);
     }
+    out.layout = sizes.layout.finish();
     out
+}
+
+/// Column widths and row heights collected from the tags of a sheet part.
+struct XlsxSizes {
+    layout: Layout,
+    /// The sheet's default column width (characters) and row height (points).
+    default_w: Option<f64>,
+    default_h: f64,
+}
+
+impl Default for XlsxSizes {
+    fn default() -> Self {
+        XlsxSizes {
+            layout: Layout::default(),
+            default_w: None,
+            default_h: 15.0,
+        }
+    }
+}
+
+impl XlsxSizes {
+    fn tag(&mut self, t: &str, merges: &mut Vec<(CellPos, CellPos)>) {
+        use crate::frozen::attr;
+        let num = |name: &str| attr(t, name).and_then(|v| v.trim().parse::<f64>().ok());
+        let yes = |name: &str| attr(t, name).is_some_and(|v| v == "1" || v == "true");
+        let name = t[1..]
+            .split(|c: char| c.is_whitespace())
+            .next()
+            .unwrap_or("");
+        match name.rsplit(':').next().unwrap_or(name) {
+            "mergeCell" => {
+                if let Some((None, a, b)) = attr(t, "ref").and_then(|r| crate::parse_reference(&r))
+                    && a != b
+                {
+                    merges.push((a, b));
+                }
+            }
+            "sheetFormatPr" => {
+                self.default_w = num("defaultColWidth");
+                if let Some(h) = num("defaultRowHeight") {
+                    self.default_h = h;
+                }
+            }
+            "col" => {
+                let (Some(min), Some(max), Some(w)) = (num("min"), num("max"), num("width")) else {
+                    return;
+                };
+                let default = match self.default_w {
+                    Some(d) => (w - d).abs() < 0.01,
+                    // Excel's default column, as written by Excel and by libraries
+                    None => (8.43..=9.15).contains(&w),
+                };
+                if yes("hidden") || default || min < 1.0 || max < min {
+                    return;
+                }
+                let first = min.min(f64::from(u32::MAX)) as u32 - 1;
+                let last = max.min(f64::from(u32::MAX)) as u32 - 1;
+                self.layout.push_cols(first, last, chars_to_px(w));
+            }
+            _ => {
+                // row: its height when it differs from the default (set by hand, or
+                // grown by Excel for a bigger font)
+                let (Some(r), Some(ht)) = (num("r"), num("ht")) else {
+                    return;
+                };
+                if yes("hidden") || (ht - self.default_h).abs() < 0.1 || r < 1.0 {
+                    return;
+                }
+                self.layout
+                    .push_row(r.min(f64::from(u32::MAX)) as u32 - 1, points_to_px(ht));
+            }
+        }
+    }
 }

@@ -15,7 +15,7 @@ use chrono::NaiveDate;
 use crate::csv::TextFormat;
 use crate::sheet::FileStyles;
 use crate::styles::{self, Palette};
-use crate::{CellError, CellPos, CellValue, Locale, Sheet};
+use crate::{CellError, CellPos, CellValue, Layout, Locale, Sheet};
 
 /// File extensions ferrosheet can open.
 pub const EXTENSIONS: &[&str] = &["xls", "xlsx", "xlsm", "xlsb", "ods", "csv", "tsv"];
@@ -155,8 +155,15 @@ impl Workbook {
             cells[idx] = convert(data);
         }
         let (file_styles, merges) = file_styles(inner, &name, rows, cols);
+        let layout = match inner {
+            Sheets::Xlsx(_) => {
+                guard(|| Ok(styles::xlsx_extras(&self.path, idx, None).layout)).unwrap_or_default()
+            }
+            _ => Layout::default(),
+        };
         Ok(Sheet::from_cells(name, rows, cols, cells, self.locale)
-            .with_file_styles(file_styles, merges))
+            .with_file_styles(file_styles, merges)
+            .with_layout(layout))
     }
 
     /// Like [`load_sheet`](Self::load_sheet), but for big `.xlsx` sheets calls `preview`
@@ -169,6 +176,7 @@ impl Workbook {
     ) -> Result<Sheet, LoadError> {
         let name = self.sheet_name(idx)?;
         let locale = self.locale;
+        let path = &self.path;
         let Inner::Calamine(Sheets::Xlsx(xlsx)) = &mut self.inner else {
             return self.load_sheet(idx);
         };
@@ -203,9 +211,14 @@ impl Workbook {
                         palette: palette.styles().to_vec(),
                         ids: ids.get(..n).map(<[u16]>::to_vec).unwrap_or_default(),
                     };
+                    // the column widths sit at the start of the sheet part
+                    let head = guard(|| Ok(styles::xlsx_extras(path, idx, Some(1 << 16))))
+                        .map(|e| e.layout)
+                        .unwrap_or_default();
                     send(
                         Sheet::from_cells(name.clone(), PREVIEW_ROWS, cols, first, locale)
-                            .with_file_styles(first_styles, Vec::new()),
+                            .with_file_styles(first_styles, Vec::new())
+                            .with_layout(head),
                     );
                 }
                 let i = r as usize * cols as usize + c as usize;
@@ -222,9 +235,11 @@ impl Workbook {
         })?;
         match streamed {
             Some((rows, cols, cells, file_styles)) => {
-                let merges = guard(|| Ok(styles::xlsx_merges(&self.path, idx))).unwrap_or_default();
+                let extras =
+                    guard(|| Ok(styles::xlsx_extras(&self.path, idx, None))).unwrap_or_default();
                 Ok(Sheet::from_cells(name, rows, cols, cells, locale)
-                    .with_file_styles(file_styles, merges))
+                    .with_file_styles(file_styles, extras.merges)
+                    .with_layout(extras.layout))
             }
             None => self.load_sheet(idx),
         }
