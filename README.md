@@ -83,7 +83,12 @@ Reproduce with `cargo run --release -p ferrosheet-core --example gen_big` and
 
 Download the latest build from [Releases](https://github.com/10eputzen/ferrosheet/releases).
 
-- **Windows:** unzip and run `ferrosheet.exe`. The exe is not signed yet, so SmartScreen warns
+- **Windows installer:** run `ferrosheet-windows-x86_64-setup.exe`. It installs for the current
+  user only (no admin rights) to `%LOCALAPPDATA%\Programs\ferrosheet`, adds a Start menu entry,
+  puts ferrosheet into *Open with* and can be removed under *Settings → Apps*. The installer
+  is not signed yet, so SmartScreen warns: *More info → Run anyway*. Its last page offers to
+  open the settings page where you pick ferrosheet as the default app.
+- **Windows portable:** unzip and run `ferrosheet.exe`. The exe is not signed yet, so SmartScreen warns
   on first start: *More info → Run anyway*. To open spreadsheets with a double-click, choose
   *File → Set as default app …* (or run `ferrosheet.exe --register`) once and pick ferrosheet
   in the settings page that opens. If you move the exe later, the next start updates the

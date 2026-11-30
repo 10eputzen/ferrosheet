@@ -10,9 +10,7 @@ use ferrosheet_core::{
     ref_slot, ref_text, splice,
 };
 
-#[cfg(test)]
-use crate::rows::ROW_H;
-use crate::rows::RowHeights;
+use crate::rows::{ROW_H, RowHeights};
 
 pub const MIN_ZOOM: f32 = 0.5;
 pub const MAX_ZOOM: f32 = 3.0;
@@ -20,6 +18,11 @@ pub const MAX_ZOOM: f32 = 3.0;
 const HEADER_H: f32 = 22.0;
 const FONT_SIZE: f32 = 13.0;
 const DEFAULT_W: f32 = 100.0;
+/// Row heights from a file grow by this much: Excel's default row is 20 pixels, ours
+/// leaves room for the cell padding.
+const FILE_ROW_SCALE: f32 = ROW_H / 20.0;
+/// Columns beyond the data that take the widths a file sets.
+const FILE_COLS: u32 = 256;
 const MIN_W: f32 = 20.0;
 const MAX_AUTOFIT_W: f32 = 600.0;
 /// Lines measured when fitting a column (the ones with the most characters).
@@ -319,6 +322,38 @@ impl GridState {
             .collect();
         let heights = rows.map(|r| self.row_heights.height(r) / z).collect();
         (widths, heights)
+    }
+
+    /// Takes the column widths and row heights `sheet`'s file sets, for the columns and
+    /// rows nobody resized here (a big sheet arrives twice: a preview, then in full).
+    pub fn apply_layout(&mut self, sheet: &Sheet) {
+        let layout = sheet.layout();
+        if layout.is_empty() {
+            return;
+        }
+        let z = if self.zoom > 0.0 { self.zoom } else { 1.0 };
+        let default_w = DEFAULT_W * z;
+        let limit = sheet.cols.max(FILE_COLS);
+        for &(first, last, w) in &layout.cols {
+            if first >= limit {
+                break;
+            }
+            let last = last.min(limit - 1) as usize;
+            if self.col_widths.len() <= last {
+                self.col_widths.resize(last + 1, default_w);
+            }
+            for cw in &mut self.col_widths[first as usize..=last] {
+                if (*cw - default_w).abs() < 0.01 {
+                    *cw = (w * z).max(MIN_W);
+                }
+            }
+        }
+        let base = self.row_heights.base();
+        for &(r, h) in &layout.rows {
+            if (self.row_heights.height(r) - base).abs() < 0.01 {
+                self.row_heights.set(r, h * FILE_ROW_SCALE * z);
+            }
+        }
     }
 
     /// Stores widths and heights for `zoom` (1.0 = 100 %).
@@ -1673,5 +1708,32 @@ drei",
         assert_eq!(st.col_widths[0], DEFAULT_W);
         let (tl, br) = st.selection.bounds();
         assert_eq!((tl.col, br.col, tl.row), (0, 1, 0));
+    }
+
+    #[test]
+    fn sizes_from_the_file_fill_only_untouched_columns_and_rows() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../ferrosheet-core/tests/fixtures/formats.xlsx");
+        let mut wb = ferrosheet_core::Workbook::open(&path, Locale::German).unwrap();
+        let sheet = wb.load_sheet(0).unwrap();
+        let mut st = GridState::default();
+        st.apply_layout(&sheet);
+        assert_eq!(st.col_widths, [210.0, 84.0]); // the drawing adds the rest
+        assert_eq!(st.row_heights.height(0), 40.0 * FILE_ROW_SCALE);
+        assert_eq!(st.row_heights.height(1), ROW_H);
+
+        // resized here, then the sheet arrives again (preview, then in full)
+        st.col_widths[0] = 50.0;
+        st.row_heights.set(0, 30.0);
+        st.apply_layout(&sheet);
+        assert_eq!(st.col_widths[0], 50.0);
+        assert_eq!(st.row_heights.height(0), 30.0);
+
+        // zoomed in before the sheet arrived
+        let mut st = GridState::default();
+        st.apply_zoom(2.0);
+        st.apply_layout(&sheet);
+        assert_eq!(st.col_widths, [420.0, 168.0]);
+        assert_eq!(st.row_heights.height(0), 80.0 * FILE_ROW_SCALE);
     }
 }

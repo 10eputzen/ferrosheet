@@ -416,11 +416,13 @@ impl App {
                     // in full. Keep the view (selection, scroll, widths) when it grows.
                     match &mut doc.sheets[idx] {
                         Some(v) => {
+                            v.grid.apply_layout(&sheet);
                             v.sheet = sheet;
                             v.summary = None;
                         }
                         slot => {
                             let mut v = SheetView::new(sheet);
+                            v.grid.apply_layout(&v.sheet);
                             v.grid.frozen = frozen;
                             *slot = Some(v);
                         }

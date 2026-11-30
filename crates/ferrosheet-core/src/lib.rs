@@ -5,6 +5,7 @@ mod csv;
 mod edit;
 mod formula;
 mod frozen;
+mod layout;
 mod losses;
 mod pdf;
 mod print;
@@ -23,6 +24,7 @@ pub use formula::{
     splice,
 };
 pub use frozen::frozen_panes;
+pub use layout::Layout;
 pub use losses::{Loss, save_losses};
 pub use pdf::write_pdf;
 pub use print::{A4, DEFAULT_SIZE, MAX_PAGES, Page, Rect, Text, TooManyPages, paginate};
