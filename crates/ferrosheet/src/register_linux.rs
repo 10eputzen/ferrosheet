@@ -21,10 +21,10 @@ pub enum Action {
 
 /// Runs `action` and reports the outcome in a small dialog.
 pub fn run(action: Action) {
-    let result = match action {
-        Action::Register => register().map(|_| crate::text::registered()),
-        Action::Unregister => unregister().map(|_| crate::text::unregistered()),
-    };
+    let result = run_quiet(action).map(|_| match action {
+        Action::Register => crate::text::registered(),
+        Action::Unregister => crate::text::unregistered(),
+    });
     let (level, msg) = match result {
         Ok(msg) => (rfd::MessageLevel::Info, msg.to_owned()),
         Err(e) => (
@@ -39,6 +39,14 @@ pub fn run(action: Action) {
         .set_level(level)
         .set_description(msg)
         .show();
+}
+
+/// Runs `action` without a dialog; the exit code tells the outcome (`--quiet`).
+pub fn run_quiet(action: Action) -> io::Result<()> {
+    match action {
+        Action::Register => register(),
+        Action::Unregister => unregister(),
+    }
 }
 
 /// Re-registers silently when the registered entry starts a file that is gone (the

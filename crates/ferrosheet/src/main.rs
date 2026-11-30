@@ -32,7 +32,7 @@ fn main() -> eframe::Result {
             _ => None,
         };
         if let Some(action) = action {
-            // `--quiet` (used by the installer): no dialog, no settings page, exit code only.
+            // `--quiet` (used by the Windows installer): no dialog, exit code only.
             if args.get(1).is_some_and(|a| a == "--quiet") {
                 std::process::exit(i32::from(register::run_quiet(action).is_err()));
             }
