@@ -94,8 +94,14 @@ Download the latest build from [Releases](https://github.com/10eputzen/ferroshee
   in the settings page that opens. If you move the exe later, the next start updates the
   association. `--unregister` removes it again. All of this only touches the current user's
   registry.
-- **Linux (x86_64):** `tar xzf ferrosheet-linux-x86_64.tar.gz && ./ferrosheet file.xlsx`.
-  Built on Ubuntu 22.04, needs an X11 or Wayland desktop with OpenGL.
+- **Linux (x86_64):** download `ferrosheet-linux-x86_64.AppImage`, make it executable
+  (`chmod +x`) and start it. To open spreadsheets with a double-click and see ferrosheet in the
+  application menu, choose *File → Set as default app …* (or run it with `--register`) once; this
+  writes a desktop entry and the icon to `~/.local/share` and sets the default with `xdg-mime`.
+  If you move the AppImage later, the next start updates the entry. `--unregister` removes it.
+  Without FUSE, start it with `--appimage-extract-and-run`. The plain binary is still there as
+  `ferrosheet-linux-x86_64.tar.gz`. Built on Ubuntu 22.04, needs an X11 or Wayland desktop
+  with OpenGL.
 - **macOS:** not yet, see [#7](https://github.com/10eputzen/ferrosheet/issues/7).
 
 **Updates:** at start ferrosheet asks GitHub for the latest release tag, in the background and
@@ -104,7 +110,8 @@ then the status bar offers a restart. The restart is instant and comes back with
 window, file and sheet; without it, the next start picks up the new version. Every release is
 signed, and a download without a valid signature is discarded. If the new version fails right
 after starting, the previous one comes back and that version is skipped. Set `FERROSHEET_NO_UPDATE=1` to
-turn the check off. Needs Windows 11 or a Linux with `curl` and `tar`.
+turn the check off. Needs Windows 11 or a Linux with `curl` (and `tar` for the tar.gz build);
+the AppImage replaces itself, so its folder has to be writable.
 
 From source, with Rust installed:
 

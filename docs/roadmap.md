@@ -11,7 +11,7 @@ this order:
 
 1. Save an xlsx without losing comments, validation, filters, tables or charts
    ([#6](https://github.com/10eputzen/ferrosheet/issues/6)).
-2. Linux and macOS packages ([#7](https://github.com/10eputzen/ferrosheet/issues/7)).
+2. macOS package ([#7](https://github.com/10eputzen/ferrosheet/issues/7)).
 3. Page setup from the file (paper size, orientation, print area, scaling) for print and
    PDF ([#9](https://github.com/10eputzen/ferrosheet/issues/9)), auto-update settings
    ([#11](https://github.com/10eputzen/ferrosheet/issues/11)).
