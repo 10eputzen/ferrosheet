@@ -101,6 +101,10 @@ jobs:
         if: runner.os == 'Windows'
         shell: bash
         run: |
+          # Must run on a fresh Windows: no Visual C++ runtime DLL (see .cargo/config.toml).
+          if grep -qai 'vcruntime140' target/release/ferrosheet.exe; then
+            echo "ferrosheet.exe needs VCRUNTIME140.dll"; exit 1
+          fi
           mkdir -p dist/${{ matrix.name }}
           cp target/release/ferrosheet.exe dist/${{ matrix.name }}/
           cd dist && 7z a ../${{ matrix.name }}.zip ${{ matrix.name }}
