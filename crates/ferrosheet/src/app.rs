@@ -2,6 +2,7 @@
 
 mod editing;
 mod palette;
+mod preferences;
 
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -20,6 +21,7 @@ use editing::{After, Copied, Engine, Op};
 use crate::grid::{self, Fit, GridOut, GridState};
 use crate::loader::{LoadMsg, Loader};
 use crate::recent::Recent;
+use crate::settings::{self, Settings};
 use crate::text;
 use crate::update;
 
@@ -74,6 +76,8 @@ enum Cmd {
     Rename(usize, String),
     DeleteSheet(usize),
     About,
+    /// Open the settings dialog.
+    Settings,
     /// Open the command palette.
     Palette,
     /// Add ferrosheet to "Open with" and open the default-apps settings.
@@ -234,6 +238,9 @@ pub struct App {
     update: Update,
     /// The About dialog is open.
     about: bool,
+    settings: Settings,
+    /// The settings dialog is open.
+    settings_open: bool,
     /// Result of a check the user asked for in the About dialog.
     manual_check: Option<ManualCheck>,
     /// Sheet to show once the file is open (after an update restart).
@@ -272,11 +279,14 @@ impl App {
     pub fn new(ctx: &egui::Context, path: Option<PathBuf>) -> Self {
         let mut app = App {
             recent: Recent::load(),
+            settings: Settings::load(),
             ..App::default()
         };
         // Ctrl+Plus/Minus zoom the grid, not the whole window.
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
-        if let Some(rx) = update::check(ctx.clone()) {
+        if app.settings.check_due(settings::now())
+            && let Some(rx) = update::check(ctx.clone(), app.settings.beta)
+        {
             app.update = Update::Downloading(rx);
         }
         if let Some(p) = path {
@@ -536,6 +546,7 @@ impl App {
             Cmd::Style(c) => self.style(ctx, c),
             Cmd::Zoom(z) => self.set_zoom(z),
             Cmd::About => self.about = true,
+            Cmd::Settings => self.settings_open = true,
             Cmd::Palette => self.palette = Some(palette::Palette::new()),
             #[cfg(windows)]
             Cmd::Register => crate::register::run(crate::register::Action::Register),
@@ -1088,10 +1099,9 @@ impl App {
                 );
                 ui.separator();
                 #[cfg(windows)]
-                {
-                    item(ui, &mut cmd, text::set_default(), "", true, Cmd::Register);
-                    ui.separator();
-                }
+                item(ui, &mut cmd, text::set_default(), "", true, Cmd::Register);
+                item(ui, &mut cmd, text::settings(), "", true, Cmd::Settings);
+                ui.separator();
                 item(ui, &mut cmd, text::exit(), "", true, Cmd::Exit);
             });
             ui.menu_button(text::menu_edit(), |ui| {
@@ -1520,6 +1530,11 @@ impl App {
                     self.update = Update::None;
                     // Only a check the user started reports "current" or a failure.
                     let asked = matches!(self.manual_check, Some(ManualCheck::Checking));
+                    // A failed check (offline) is tried again at the next start.
+                    if !matches!(found, update::Found::Failed(_)) {
+                        self.settings.last_check = settings::now();
+                        self.settings.save();
+                    }
                     self.manual_check = match found {
                         update::Found::Ready(v) => {
                             self.update = Update::Ready(v);
@@ -1590,7 +1605,7 @@ impl App {
     /// Starts a check the user asked for, or joins the one already running.
     fn check_now(&mut self, ctx: &egui::Context) {
         if matches!(self.update, Update::None) {
-            match update::check(ctx.clone()) {
+            match update::check(ctx.clone(), self.settings.beta) {
                 Some(rx) => self.update = Update::Downloading(rx),
                 None => {
                     self.manual_check = Some(ManualCheck::Failed(text::update_off().into()));
@@ -1790,6 +1805,7 @@ impl eframe::App for App {
         self.lossy_modal(&ctx);
         self.delete_sheet_modal(&ctx);
         self.about_modal(&ctx);
+        self.settings_modal(&ctx);
         if let Some(c) = self.palette_modal(&ctx) {
             self.run(&ctx, c);
         }
@@ -2403,6 +2419,29 @@ mod tests {
         h.get_by_label(text::ok()).click();
         h.run();
         assert!(!h.state().about);
+    }
+
+    #[test]
+    fn file_settings_turns_auto_updates_off_and_beta_on() {
+        let mut h = open(demo());
+        h.state_mut().settings.last_check = 123;
+        h.get_by_label("File").click();
+        h.run();
+        h.get_by_label(text::settings()).click();
+        h.run();
+        assert!(h.state().settings.auto_update);
+        h.get_by_label(text::auto_update()).click();
+        h.run();
+        h.get_by_label(text::beta_channel()).click();
+        h.run();
+        let s = &h.state().settings;
+        assert!(!s.auto_update && s.beta);
+        // a changed setting looks again at the next start
+        assert_eq!(s.last_check, 0);
+        assert!(!s.check_due(crate::settings::now()));
+        h.get_by_label(text::ok()).click();
+        h.run();
+        assert!(!h.state().settings_open);
     }
 
     #[test]

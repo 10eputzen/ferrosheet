@@ -18,7 +18,7 @@ Spreadsheet functions (SUM, VLOOKUP, …) have their own list: [function parity]
 | Drag & drop, open via file association | ✅ | ✅ / 🟡 Windows registration |
 | Start-up and load time | seconds | ✅ window < 300 ms, 100k×30 cells: first rows after 11 ms, all in ~0.7 s |
 | Install size | ~350 MB | ✅ single 8 MB exe |
-| Automatic updates | via system or download | ✅ downloaded in the background, restart in an instant; manual check in *Help → About* |
+| Automatic updates | via system or download | ✅ downloaded in the background, restart in an instant; manual check in *Help → About*, once a day, opt-out and beta channel in *File → Settings* |
 | **Viewing** | | |
 | Multiple sheets, switch with Ctrl+PgUp/PgDn | ✅ | ✅ |
 | Cell values: numbers, text, dates, durations, booleans, errors | ✅ | ✅ |
@@ -76,7 +76,7 @@ Spreadsheet functions (SUM, VLOOKUP, …) have their own list: [function parity]
 | Spell check | ✅ | ❌ |
 | Collaboration, change tracking | partly | ❌ |
 | Command search (find any command by typing) | ❌ (only in the help search) | ✅ Ctrl+Shift+P: commands, sheets and recent files, with shortcuts |
-| Settings dialog | ✅ | 🟡 later |
+| Settings dialog | ✅ | 🟡 update options only (*File → Settings*) |
 
 **Rough parity:** for "open, read, find, copy" ferrosheet covers the everyday path completely
 and is far faster. Measured against everything Calc can do it is maybe 5 %, on purpose.

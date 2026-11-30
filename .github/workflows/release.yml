@@ -136,5 +136,7 @@ jobs:
       - uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
         with:
           tag_name: ${{ needs.version.outputs.tag }}
+          # v1.2.0-beta.1 and the like: only the beta channel of the updater installs it.
+          prerelease: ${{ contains(needs.version.outputs.tag, '-') }}
           files: ferrosheet-*
           generate_release_notes: true

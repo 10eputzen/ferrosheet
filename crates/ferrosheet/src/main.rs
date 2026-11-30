@@ -8,6 +8,7 @@ mod recent;
 #[cfg(windows)]
 mod register;
 mod rows;
+mod settings;
 mod text;
 mod update;
 

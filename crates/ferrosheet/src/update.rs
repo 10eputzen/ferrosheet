@@ -1,7 +1,8 @@
 //! Self-update from the GitHub releases, done the way browsers do it:
 //!
-//! 1. At start a background thread asks GitHub for the latest release tag (the only
-//!    thing sent). If it is newer, the same thread downloads the release right away and
+//! 1. At start (at most once a day, see [`crate::settings`]) a background thread asks
+//!    GitHub for the latest release tag (the only thing sent); on the beta channel
+//!    pre-releases count too. If it is newer, the same thread downloads the release right away and
 //!    leaves the new executable next to the running one as `ferrosheet.new(.exe)`.
 //! 2. Only then the status bar offers "restart". The click swaps the files (two renames,
 //!    instant) and starts the new version with the same window, file and sheet.
@@ -17,9 +18,10 @@
 //! again, and that version is skipped from then on.
 //!
 //! Uses the `curl` and `tar` that ship with Windows 11 and every Linux desktop, so no
-//! HTTP or archive code is linked in. `FERROSHEET_NO_UPDATE` turns the check off; debug
-//! builds never check.
+//! HTTP or archive code is linked in. The settings dialog turns the automatic check off;
+//! `FERROSHEET_NO_UPDATE` turns every check off; debug builds never check.
 
+use std::cmp::Ordering;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -98,14 +100,15 @@ pub fn take_restore(mut args: Vec<OsString>) -> (Option<Restore>, Vec<OsString>)
 }
 
 /// Starts the check and download in the background; the receiver yields the version
-/// once it is downloaded and ready to swap in, or why there is none.
-pub fn check(ctx: eframe::egui::Context) -> Option<Receiver<Found>> {
+/// once it is downloaded and ready to swap in, or why there is none. With `beta`,
+/// pre-releases are installed too.
+pub fn check(ctx: eframe::egui::Context, beta: bool) -> Option<Receiver<Found>> {
     if cfg!(debug_assertions) || std::env::var_os("FERROSHEET_NO_UPDATE").is_some() {
         return None;
     }
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
-        let _ = tx.send(look_for_update());
+        let _ = tx.send(look_for_update(beta));
         ctx.request_repaint();
     });
     Some(rx)
@@ -119,8 +122,13 @@ pub enum Found {
     Failed(String),
 }
 
-fn look_for_update() -> Found {
-    let url = format!("https://api.github.com/repos/{REPO}/releases/latest");
+fn look_for_update(beta: bool) -> Found {
+    // "latest" leaves out pre-releases; the list has them, newest first.
+    let url = if beta {
+        format!("https://api.github.com/repos/{REPO}/releases?per_page=20")
+    } else {
+        format!("https://api.github.com/repos/{REPO}/releases/latest")
+    };
     let out = match cmd("curl")
         .args(["-fsSL", "--max-time", "10", &url])
         .output()
@@ -130,7 +138,7 @@ fn look_for_update() -> Found {
         Err(e) => return Found::Failed(e.to_string()),
     };
     let json = String::from_utf8_lossy(&out.stdout);
-    let Some(tag) = tag_name(&json) else {
+    let Some(tag) = newest_tag(&json) else {
         return Found::Failed("no release found".into());
     };
     let version = tag.trim_start_matches('v');
@@ -424,24 +432,77 @@ fn sibling(exe: &Path, tag: &str) -> PathBuf {
     exe.with_file_name(name)
 }
 
-fn tag_name(json: &str) -> Option<&str> {
-    let rest = &json[json.find("\"tag_name\"")? + "\"tag_name\"".len()..];
-    let rest = rest
-        .trim_start()
-        .strip_prefix(':')?
-        .trim_start()
-        .strip_prefix('"')?;
-    Some(&rest[..rest.find('"')?])
+/// The highest version among the `tag_name`s in a release or a list of releases.
+fn newest_tag(json: &str) -> Option<&str> {
+    tag_names(json)
+        .filter(|t| version(t).is_some())
+        .max_by(|a, b| compare(a, b).unwrap_or(Ordering::Equal))
 }
 
-fn version(s: &str) -> Option<(u32, u32, u32)> {
-    let mut parts = s.trim_start_matches('v').split('.');
+fn tag_names(json: &str) -> impl Iterator<Item = &str> {
+    const KEY: &str = "\"tag_name\"";
+    json.match_indices(KEY).filter_map(|(i, _)| {
+        let rest = json[i + KEY.len()..]
+            .trim_start()
+            .strip_prefix(':')?
+            .trim_start()
+            .strip_prefix('"')?;
+        Some(&rest[..rest.find('"')?])
+    })
+}
+
+/// `v1.2.3` or `v1.2.3-beta.1`: the numbers and the pre-release part.
+fn version(s: &str) -> Option<([u32; 3], Option<&str>)> {
+    let s = s.trim_start_matches('v');
+    let (core, pre) = match s.split_once('-') {
+        Some((core, pre)) if !pre.is_empty() => (core, Some(pre)),
+        Some(_) => return None,
+        None => (s, None),
+    };
+    let mut parts = core.split('.');
     let mut next = || parts.next()?.parse().ok();
-    Some((next()?, next()?, next()?))
+    let nums = [next()?, next()?, next()?];
+    parts.next().is_none().then_some((nums, pre))
+}
+
+/// Orders versions like semantic versioning: `1.0.0-beta.2 < 1.0.0-beta.10 < 1.0.0`.
+fn compare(a: &str, b: &str) -> Option<Ordering> {
+    let (an, ap) = version(a)?;
+    let (bn, bp) = version(b)?;
+    Some(an.cmp(&bn).then_with(|| match (ap, bp) {
+        (None, None) => Ordering::Equal,
+        (None, Some(_)) => Ordering::Greater,
+        (Some(_), None) => Ordering::Less,
+        (Some(a), Some(b)) => compare_pre(a, b),
+    }))
+}
+
+fn compare_pre(a: &str, b: &str) -> Ordering {
+    let mut a = a.split('.');
+    let mut b = b.split('.');
+    loop {
+        return match (a.next(), b.next()) {
+            (None, None) => Ordering::Equal,
+            (None, Some(_)) => Ordering::Less,
+            (Some(_), None) => Ordering::Greater,
+            (Some(x), Some(y)) => {
+                let o = match (x.parse::<u64>(), y.parse::<u64>()) {
+                    (Ok(x), Ok(y)) => x.cmp(&y),
+                    (Ok(_), Err(_)) => Ordering::Less,
+                    (Err(_), Ok(_)) => Ordering::Greater,
+                    (Err(_), Err(_)) => x.cmp(y),
+                };
+                if o == Ordering::Equal {
+                    continue;
+                }
+                o
+            }
+        };
+    }
 }
 
 fn is_newer(latest: &str, current: &str) -> bool {
-    matches!((version(latest), version(current)), (Some(l), Some(c)) if l > c)
+    compare(latest, current) == Some(Ordering::Greater)
 }
 
 #[cfg(not(windows))]
@@ -480,8 +541,19 @@ mod tests {
     #[test]
     fn reads_the_tag_from_the_release_json() {
         let json = r#"{"url":"x","tag_name": "v0.2.0","name":"v0.2.0"}"#;
-        assert_eq!(tag_name(json), Some("v0.2.0"));
-        assert_eq!(tag_name(r#"{"message":"Not Found"}"#), None);
+        assert_eq!(newest_tag(json), Some("v0.2.0"));
+        assert_eq!(newest_tag(r#"{"message":"Not Found"}"#), None);
+    }
+
+    #[test]
+    fn the_beta_channel_takes_the_highest_tag_in_the_list() {
+        let json = r#"[{"tag_name":"v0.10.0-beta.2","prerelease":true},
+            {"tag_name":"nightly"},{"tag_name":"v0.10.0-beta.10","prerelease":true},
+            {"tag_name":"v0.9.0","prerelease":false}]"#;
+        assert_eq!(newest_tag(json), Some("v0.10.0-beta.10"));
+        let json = r#"[{"tag_name":"v0.10.0-rc.1"},{"tag_name":"v0.10.0"}]"#;
+        assert_eq!(newest_tag(json), Some("v0.10.0"));
+        assert_eq!(newest_tag("[]"), None);
     }
 
     #[test]
@@ -491,6 +563,20 @@ mod tests {
         assert!(!is_newer("v0.1.1", "0.1.1"));
         assert!(!is_newer("v0.1.0", "0.1.1"));
         assert!(!is_newer("nightly", "0.1.1"));
+        assert!(!is_newer("v0.1.1.1", "0.1.0"));
+        assert!(!is_newer("v0.2.0-", "0.1.0"));
+    }
+
+    #[test]
+    fn a_release_is_newer_than_its_betas() {
+        assert!(is_newer("v0.10.0-beta.1", "0.9.0"));
+        assert!(is_newer("v0.10.0", "0.10.0-beta.3"));
+        assert!(is_newer("v0.10.0-beta.10", "0.10.0-beta.9"));
+        assert!(is_newer("v0.10.0-rc.1", "0.10.0-beta.9"));
+        assert!(is_newer("v0.10.0-beta.1.1", "0.10.0-beta.1"));
+        assert!(is_newer("v0.10.0-beta.x", "0.10.0-beta.2"));
+        assert!(!is_newer("v0.10.0-beta.1", "0.10.0"));
+        assert!(!is_newer("v0.10.0-beta.2", "0.10.0-beta.2"));
     }
 
     #[test]
