@@ -241,6 +241,8 @@ pub struct App {
     status: Option<(String, f64)>,
     /// A PDF being written for export or printing.
     pdf: Option<PdfJob>,
+    /// Private folder for print PDFs: created on the first print, removed at exit.
+    print_dir: Option<tempfile::TempDir>,
     update: Update,
     /// The About dialog is open.
     about: bool,

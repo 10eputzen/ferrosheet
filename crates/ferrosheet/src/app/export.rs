@@ -48,11 +48,13 @@ impl App {
             .path
             .file_stem()
             .map_or_else(|| "ferrosheet".into(), |s| s.to_string_lossy().into_owned());
-        let dir = std::env::temp_dir().join("ferrosheet-print");
-        if let Err(e) = std::fs::create_dir_all(&dir) {
-            self.pdf_failed(e.to_string());
-            return;
-        }
+        let dir = match print_dir(&mut self.print_dir) {
+            Ok(dir) => dir.to_owned(),
+            Err(e) => {
+                self.pdf_failed(e.to_string());
+                return;
+            }
+        };
         self.export_pdf(ctx, dir.join(format!("{stem}.pdf")), true);
     }
 
@@ -158,6 +160,21 @@ fn print_range(sheet: &Sheet, sel: &Selection) -> Option<(CellPos, CellPos)> {
     Some((CellPos::new(0, 0), last))
 }
 
+/// The folder for print PDFs. Not a fixed name in the shared temp folder, where another
+/// user could create it first (and read the PDFs or plant symlinks): a new folder with a
+/// random name that only this user can open, kept for the rest of the run.
+fn print_dir(slot: &mut Option<tempfile::TempDir>) -> std::io::Result<&Path> {
+    // also when the system's temp cleaner removed it in the meantime
+    if slot.as_ref().is_none_or(|d| !d.path().is_dir()) {
+        let mut b = tempfile::Builder::new();
+        b.prefix("ferrosheet-print-");
+        #[cfg(unix)]
+        b.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700));
+        *slot = Some(b.tempdir()?);
+    }
+    Ok(slot.as_ref().expect("set above").path())
+}
+
 /// Writes `pdf` to `path`. For printing, a file still open in a viewer is not
 /// overwritten: the next free name `stem (2).pdf`, `stem (3).pdf`, … is used instead.
 fn save(path: &Path, pdf: &[u8], print: bool) -> Result<PathBuf, String> {
@@ -242,6 +259,31 @@ mod tests {
             anchor: CellPos::new(a.0, a.1),
             cursor: CellPos::new(b.0, b.1),
         }
+    }
+
+    #[test]
+    fn print_folder_is_private_and_not_predictable() {
+        let mut slot = None;
+        let dir = print_dir(&mut slot).unwrap().to_owned();
+        let name = dir.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(name.starts_with("ferrosheet-print-") && name.len() > "ferrosheet-print-".len());
+        // the same folder for the rest of the run
+        assert_eq!(print_dir(&mut slot).unwrap(), dir);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::symlink_metadata(&dir)
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o700);
+        }
+        // a second run gets a different folder
+        let mut other = None;
+        assert_ne!(print_dir(&mut other).unwrap(), dir);
+        // gone after a temp cleanup: created again
+        std::fs::remove_dir(&dir).unwrap();
+        assert!(print_dir(&mut slot).unwrap().is_dir());
     }
 
     #[test]

@@ -17,6 +17,7 @@ sys-locale = "0.3.2"
 # The font egui already ships, embedded into exported PDFs.
 epaint_default_fonts = "0.37"
 ed25519-compact = { version = "2.6.1", default-features = false }
+tempfile = "3.27"
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.56"

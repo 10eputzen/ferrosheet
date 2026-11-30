@@ -1247,6 +1247,7 @@ dependencies = [
  "rfd",
  "rust_xlsxwriter",
  "sys-locale",
+ "tempfile",
  "windows-sys 0.61.2",
  "winreg",
  "winresource",
