@@ -110,6 +110,8 @@ impl App {
         }
         if self.doc.is_some() {
             add(file, text::save_as(), "Ctrl+Shift+S", Cmd::SaveAs);
+            add(file, text::export_pdf(), "", Cmd::ExportPdf);
+            add(file, text::print(), "Ctrl+P", Cmd::Print);
         }
         if view {
             add(edit, text::undo(), "Ctrl+Z", Cmd::Undo);

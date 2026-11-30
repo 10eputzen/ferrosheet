@@ -12,7 +12,7 @@ Spreadsheet functions (SUM, VLOOKUP, …) have their own list: [function parity]
 | Open csv, tsv | ✅ (import dialog) | ✅ delimiter, encoding and decimals detected, no dialog; codes with leading zeros stay text |
 | Open other formats (Numbers, dbf, html, xml, Lotus) | ✅ | ❌ |
 | Save | all formats | 🟡 xlsx and csv in place, other formats as `.xlsx`. An xlsx keeps values, formulas, cell formatting, number formats, merged cells, widths, heights, frozen panes, links, conditional formatting and names; comments, drop-downs, filters, tables, charts/pictures, pivot tables and print settings are lost, and ferrosheet warns before overwriting such a file |
-| Export PDF, html | ✅ | ❌ |
+| Export PDF, html | ✅ | 🟡 PDF of the sheet or selection on A4 portrait; no html |
 | Password-protected files | ✅ | ❌ |
 | Templates | ✅ | ❌ |
 | Drag & drop, open via file association | ✅ | ✅ / 🟡 Windows registration |
@@ -72,7 +72,7 @@ Spreadsheet functions (SUM, VLOOKUP, …) have their own list: [function parity]
 | Images, shapes, comments, hyperlinks | ✅ | ❌ |
 | Forms and controls (buttons, check boxes) | ✅ | ❌ |
 | Macros, scripting | ✅ | ❌ |
-| Print, page layout | ✅ | ❌ |
+| Print, page layout | ✅ | 🟡 prints through the system's PDF viewer; no page setup, print area or headers yet |
 | Spell check | ✅ | ❌ |
 | Collaboration, change tracking | partly | ❌ |
 | Command search (find any command by typing) | ❌ (only in the help search) | ✅ Ctrl+Shift+P: commands, sheets and recent files, with shortcuts |
