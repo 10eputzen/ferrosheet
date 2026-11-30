@@ -288,11 +288,23 @@ fn file_look(
             .unwrap_or_default();
         return (look.styles, look.merges, look.layout);
     }
-    let file_styles = guard(|| Ok(inner.worksheet_style(name).ok()))
-        .ok()
-        .flatten()
-        .map(|range| styles::from_range(&range, rows, cols))
-        .unwrap_or_default();
+    let xls = match inner {
+        Sheets::Xls(_) => guard(|| Ok(crate::xls::read(path, name, rows, cols)))
+            .ok()
+            .flatten(),
+        _ => None,
+    };
+    let (file_styles, xls_layout) = match xls {
+        Some(look) => (look.styles, Some(look.layout)),
+        None => (
+            guard(|| Ok(inner.worksheet_style(name).ok()))
+                .ok()
+                .flatten()
+                .map(|range| styles::from_range(&range, rows, cols))
+                .unwrap_or_default(),
+            None,
+        ),
+    };
     let merges = guard(|| {
         Ok(match inner {
             Sheets::Xlsx(x) => x.merge_cells_by_sheet_name(name).ok(),
@@ -308,7 +320,7 @@ fn file_look(
         Sheets::Xlsx(_) => {
             guard(|| Ok(styles::xlsx_extras(path, idx, None).layout)).unwrap_or_default()
         }
-        _ => Layout::default(),
+        _ => xls_layout.unwrap_or_default(),
     };
     (file_styles, merges, layout)
 }

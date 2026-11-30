@@ -8,7 +8,7 @@
 `styles.xlsx` holds cell formats (fills, bold and coloured text, a 14 pt title merged over
 A1:B1) as another spreadsheet library writes them; `tests/styles.rs` checks them cell by cell.
 
-`formats.xlsx` and `formats.ods` were written by openpyxl and saved by LibreOffice 24.2: cell formats,
+`formats.xlsx`, `formats.xls` and `formats.ods` were written by openpyxl and saved by LibreOffice 24.2: cell formats,
 a title merged over A1:C1, column widths (A 30, B 12 characters) and row heights (row 1
 30 pt, row 4 24 pt), and a second sheet with column B 20 characters wide.
 `tests/styles.rs` checks the formats, `tests/layout.rs` the widths and heights.

@@ -15,6 +15,7 @@ mod sort;
 mod styles;
 mod value;
 mod workbook;
+mod xls;
 
 pub use csv::{Encoding, TextFormat, write as write_csv};
 pub use edit::{CellUpdate, EditSession, Fill, LineChange, Lines, NumberFormat, StyleChange};

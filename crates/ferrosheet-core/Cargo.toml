@@ -20,6 +20,7 @@ serde_json = "1"
 # Reads the cell formats of .ods files (already a dependency of calamine).
 quick-xml = "0.42"
 zip = { version = "9", default-features = false, features = ["deflate"] }
+cfb = "0.16.0"
 
 [dev-dependencies]
 rust_xlsxwriter = "0.102"

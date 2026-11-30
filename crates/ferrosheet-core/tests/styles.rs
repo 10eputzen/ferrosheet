@@ -185,3 +185,8 @@ fn ods_styles_inherit_and_columns_give_their_style_to_empty_cells() {
     assert_eq!(s.layout().rows, [(1, 48.0), (2, 48.0)]);
     assert_eq!(s.layout().cols, [(1, 1, 192.0)]);
 }
+
+#[test]
+fn formats_from_xls() {
+    check_formats_fixture("formats.xls");
+}

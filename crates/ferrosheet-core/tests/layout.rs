@@ -41,6 +41,11 @@ fn xlsx_written_by_libreoffice() {
 }
 
 #[test]
+fn xls() {
+    check_formats_layout("formats.xls", [210.0, 84.0, 140.0]);
+}
+
+#[test]
 fn ods() {
     // LibreOffice turned the character widths into lengths with its own font metrics
     check_formats_layout("formats.ods", [222.0, 89.0, 148.0]);
@@ -95,10 +100,13 @@ fn big_xlsx_has_its_widths_in_the_preview_and_all_heights_at_the_end() {
 }
 
 #[test]
-fn files_without_sizes_have_an_empty_layout() {
-    for file in ["demo.xlsx", "date.xls", "date.xlsb"] {
+fn sizes_at_the_file_default_are_left_out() {
+    let load = |file: &str| {
         let mut wb = Workbook::open(&fixture(file), Locale::German).unwrap();
-        let s = wb.load_sheet(0).unwrap();
-        assert!(s.layout().rows.is_empty(), "{file}");
-    }
+        wb.load_sheet(0).unwrap().layout().clone()
+    };
+    assert!(load("demo.xlsx").rows.is_empty());
+    // LibreOffice writes every column, the default ones as a range up to the last
+    assert!(load("date.xls").cols.is_empty());
+    assert!(load("date.xlsb").is_empty());
 }
