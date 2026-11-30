@@ -79,11 +79,54 @@ jobs:
           mkdir -p dist/${{ matrix.name }}
           cp target/release/ferrosheet.exe dist/${{ matrix.name }}/
           cd dist && 7z a ../${{ matrix.name }}.zip ${{ matrix.name }}
+      # Installer next to the zip; the updater keeps using the zip (packaging/windows).
+      - name: Installer (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"$' | Select-Object -First 1).Matches[0].Groups[1].Value
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          & $iscc /Q "/DAppVersion=$version" "/DBinDir=$PWD\target\release" "/O$PWD" packaging\windows\ferrosheet.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "version=$version" >> $env:GITHUB_ENV
+      # Install silently, check exe, association and uninstall entry, then uninstall again.
+      - name: Installer smoke test (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = "$env:LOCALAPPDATA\Programs\ferrosheet"
+          $uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{DB3DA891-F9FB-4BDE-84A1-DF7CDA9CBBFB}_is1'
+          $openKey = 'HKCU:\Software\Classes\ferrosheet.sheet\shell\open\command'
+          Start-Process .\${{ matrix.name }}-setup.exe -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait
+          if (-not (Test-Path "$dir\ferrosheet.exe")) { throw "ferrosheet.exe not installed" }
+          $open = (Get-ItemProperty $openKey).'(default)'
+          if ($open -ne "`"$dir\ferrosheet.exe`" `"%1`"") { throw "association points at: $open" }
+          $shown = (Get-ItemProperty $uninstallKey).DisplayVersion
+          if ($shown -ne $env:version) { throw "uninstall entry shows $shown" }
+          & "$dir\unins000.exe" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
+          # The uninstaller restarts itself from a temp copy, so wait for the result.
+          for ($i = 0; $i -lt 60 -and (Test-Path $uninstallKey); $i++) { Start-Sleep 1 }
+          if (Test-Path $uninstallKey) { throw "uninstall entry still there" }
+          if (Test-Path 'HKCU:\Software\Classes\ferrosheet.sheet') { throw "association still there" }
+          for ($i = 0; $i -lt 30 -and (Test-Path "$dir\ferrosheet.exe"); $i++) { Start-Sleep 1 }
+          if (Test-Path "$dir\ferrosheet.exe") { throw "exe still there" }
+      # Manifests for microsoft/winget-pkgs, filled with this installer's URL and hash.
+      - name: winget manifest (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: packaging/winget/manifest.sh "$version" ${{ matrix.name }}-setup.exe winget
+      - uses: actions/upload-artifact@v7
+        if: runner.os == 'Windows'
+        with:
+          name: winget-manifest
+          path: winget/
 
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.name }}
-          path: ${{ matrix.name }}.*
+          path: ${{ matrix.name }}*.*
 
   # Smoke test in its own job, so the release does not wait for a second build:
   # start the Linux build on a virtual display and save a screenshot.
@@ -119,7 +162,8 @@ jobs:
           pattern: ferrosheet-*
           merge-multiple: true
       # The updater only installs archives with a valid signature over the archive plus
-      # a line naming tag and asset (see crates/ferrosheet/src/update.rs).
+      # a line naming tag and asset (see crates/ferrosheet/src/update.rs). The installer
+      # gets the same kind of signature, so it can be checked by hand.
       - name: Sign
         env:
           UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
@@ -128,7 +172,7 @@ jobs:
           test -n "$UPDATE_SIGNING_KEY" || { echo "secret UPDATE_SIGNING_KEY missing"; exit 1; }
           key=$(mktemp)
           printf '%s\n' "$UPDATE_SIGNING_KEY" > "$key"
-          for f in ferrosheet-*.zip ferrosheet-*.tar.gz; do
+          for f in ferrosheet-*.zip ferrosheet-*.tar.gz ferrosheet-*-setup.exe; do
             { cat "$f"; printf '\nferrosheet %s %s\n' "$TAG" "$f"; } > msg
             openssl pkeyutl -sign -inkey "$key" -rawin -in msg -out "$f.sig"
           done

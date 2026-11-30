@@ -178,19 +178,27 @@ pub fn run(action: Action) {
         .show();
 }
 
-fn register() -> io::Result<()> {
-    let exe = std::env::current_exe()?;
-    apply(&RegKey::predef(HKEY_CURRENT_USER), &exe)?;
+/// Runs `action` without any window: writes or removes the registry entries and tells
+/// Explorer. For the installer, which registers at install and unregisters at uninstall.
+pub fn run_quiet(action: Action) -> io::Result<()> {
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    match action {
+        Action::Register => apply(&hkcu, &std::env::current_exe()?)?,
+        Action::Unregister => remove(&hkcu)?,
+    }
     notify_shell();
+    Ok(())
+}
+
+fn register() -> io::Result<()> {
+    run_quiet(Action::Register)?;
     let page = format!("ms-settings:defaultapps?registeredAppUser={APP_NAME}");
     std::process::Command::new("explorer").arg(page).spawn()?;
     Ok(())
 }
 
 fn unregister() -> io::Result<()> {
-    remove(&RegKey::predef(HKEY_CURRENT_USER))?;
-    notify_shell();
-    Ok(())
+    run_quiet(Action::Unregister)
 }
 
 #[cfg(test)]
