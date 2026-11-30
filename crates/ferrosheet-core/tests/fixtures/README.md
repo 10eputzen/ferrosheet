@@ -8,10 +8,13 @@
 `styles.xlsx` holds cell formats (fills, bold and coloured text, a 14 pt title merged over
 A1:B1) as another spreadsheet library writes them; `tests/styles.rs` checks them cell by cell.
 
-`formats.xlsx` was written by openpyxl and saved again by LibreOffice 24.2: cell formats,
+`formats.xlsx` and `formats.ods` were written by openpyxl and saved by LibreOffice 24.2: cell formats,
 a title merged over A1:C1, column widths (A 30, B 12 characters) and row heights (row 1
 30 pt, row 4 24 pt), and a second sheet with column B 20 characters wide.
-`tests/layout.rs` checks the widths and heights.
+`tests/styles.rs` checks the formats, `tests/layout.rs` the widths and heights.
+`native.ods` was written by hand as flat ODF and saved by LibreOffice 24.2: a named
+cell style with an automatic style based on it, a column default cell style, repeated
+tall rows and a cell merged over two rows and columns.
 
 The robustness tests truncate and corrupt it; other `.xlsx` test files are generated at
 test time with `rust_xlsxwriter`, so their content is defined in the tests.

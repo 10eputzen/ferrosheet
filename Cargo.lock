@@ -1227,6 +1227,7 @@ dependencies = [
  "chrono",
  "csv",
  "ironcalc",
+ "quick-xml 0.42.0",
  "regex",
  "rust_xlsxwriter",
  "serde_json",

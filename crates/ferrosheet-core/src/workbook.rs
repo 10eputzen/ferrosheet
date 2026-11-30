@@ -154,13 +154,7 @@ impl Workbook {
             let idx = (r0 as usize + r) * cols as usize + c0 as usize + c;
             cells[idx] = convert(data);
         }
-        let (file_styles, merges) = file_styles(inner, &name, rows, cols);
-        let layout = match inner {
-            Sheets::Xlsx(_) => {
-                guard(|| Ok(styles::xlsx_extras(&self.path, idx, None).layout)).unwrap_or_default()
-            }
-            _ => Layout::default(),
-        };
+        let (file_styles, merges, layout) = file_look(inner, &self.path, idx, &name, rows, cols);
         Ok(Sheet::from_cells(name, rows, cols, cells, self.locale)
             .with_file_styles(file_styles, merges)
             .with_layout(layout))
@@ -277,14 +271,23 @@ impl Workbook {
     }
 }
 
-/// The cell formats and merged ranges of a sheet. They only change the look, so a
-/// file whose formats cannot be read still opens, just plain.
-fn file_styles(
+/// The cell formats, merged ranges, column widths and row heights of a sheet. They only
+/// change the look, so a file whose formats cannot be read still opens, just plain.
+fn file_look(
     inner: &mut Sheets<BufReader<File>>,
+    path: &Path,
+    idx: usize,
     name: &str,
     rows: u32,
     cols: u32,
-) -> (FileStyles, Vec<(CellPos, CellPos)>) {
+) -> (FileStyles, Vec<(CellPos, CellPos)>, Layout) {
+    if let Sheets::Ods(_) = inner {
+        let look = guard(|| Ok(crate::ods::read(path, idx, rows, cols)))
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        return (look.styles, look.merges, look.layout);
+    }
     let file_styles = guard(|| Ok(inner.worksheet_style(name).ok()))
         .ok()
         .flatten()
@@ -301,7 +304,13 @@ fn file_styles(
     .flatten()
     .map(styles::merges)
     .unwrap_or_default();
-    (file_styles, merges)
+    let layout = match inner {
+        Sheets::Xlsx(_) => {
+            guard(|| Ok(styles::xlsx_extras(path, idx, None).layout)).unwrap_or_default()
+        }
+        _ => Layout::default(),
+    };
+    (file_styles, merges, layout)
 }
 
 /// Runs a parser call and turns a panic into an error. Damaged files can make the

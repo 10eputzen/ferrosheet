@@ -23,7 +23,7 @@ Spreadsheet functions (SUM, VLOOKUP, …) have their own list: [function parity]
 | Multiple sheets, switch with Ctrl+PgUp/PgDn | ✅ | ✅ |
 | Cell values: numbers, text, dates, durations, booleans, errors | ✅ | ✅ |
 | Number formats from the file (currency, custom) | ✅ | 🟡 default formats only (German or neutral, by system language) |
-| Cell formatting from the file (fonts, colours, borders) | ✅ | 🟡 xlsx: fill, text colour, size, bold, italic, horizontal alignment, merged cells, column widths and row heights; no borders or font faces |
+| Cell formatting from the file (fonts, colours, borders) | ✅ | 🟡 xlsx and ods: fill, text colour, size, bold, italic, horizontal alignment, merged cells, column widths and row heights; no borders or font faces |
 | Merged cells | ✅ | ❌ |
 | Freeze panes | ✅ | ✅ top row, first column or at the cursor (*View → Freeze panes*); read from xlsx files. Changing them is not saved yet |
 | Hidden rows and columns | ✅ | ❌ |

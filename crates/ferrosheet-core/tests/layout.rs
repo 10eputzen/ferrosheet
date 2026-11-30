@@ -17,26 +17,33 @@ fn tmp(name: &str) -> PathBuf {
 }
 
 /// The formats fixture: column A 30 characters wide, B 12, the rest default; row 1
-/// 30 pt high, row 4 24 pt; on the second sheet column B 20 characters.
-fn check_formats_layout(file: &str) {
+/// 30 pt high, row 4 24 pt; on the second sheet column B 20 characters. `cols` are the
+/// pixels of those three widths as the file's program measures them.
+fn check_formats_layout(file: &str, cols: [f32; 3]) {
     let mut wb = Workbook::open(&fixture(file), Locale::German).unwrap();
     let s = wb.load_sheet(0).unwrap();
     let l = s.layout();
-    assert_eq!(l.col_width(0), Some(210.0), "{file}");
-    assert_eq!(l.col_width(1), Some(84.0), "{file}");
+    assert_eq!(l.col_width(0), Some(cols[0]), "{file}");
+    assert_eq!(l.col_width(1), Some(cols[1]), "{file}");
     assert_eq!(l.col_width(2), None, "{file}");
     assert_eq!(l.col_width(100), None, "{file}");
     assert_eq!(l.row_height(0), Some(40.0), "{file}");
     assert_eq!(l.row_height(3), Some(32.0), "{file}");
     assert_eq!(l.rows.len(), 2, "{file}: {:?}", l.rows);
     let s = wb.load_sheet(1).unwrap();
-    assert_eq!(s.layout().cols, [(1, 1, 140.0)], "{file}");
+    assert_eq!(s.layout().cols, [(1, 1, cols[2])], "{file}");
     assert!(s.layout().rows.is_empty(), "{file}");
 }
 
 #[test]
 fn xlsx_written_by_libreoffice() {
-    check_formats_layout("formats.xlsx");
+    check_formats_layout("formats.xlsx", [210.0, 84.0, 140.0]);
+}
+
+#[test]
+fn ods() {
+    // LibreOffice turned the character widths into lengths with its own font metrics
+    check_formats_layout("formats.ods", [222.0, 89.0, 148.0]);
 }
 
 #[test]
@@ -89,7 +96,7 @@ fn big_xlsx_has_its_widths_in_the_preview_and_all_heights_at_the_end() {
 
 #[test]
 fn files_without_sizes_have_an_empty_layout() {
-    for file in ["demo.xlsx", "date.xls", "date.xlsb", "date.ods"] {
+    for file in ["demo.xlsx", "date.xls", "date.xlsb"] {
         let mut wb = Workbook::open(&fixture(file), Locale::German).unwrap();
         let s = wb.load_sheet(0).unwrap();
         assert!(s.layout().rows.is_empty(), "{file}");
