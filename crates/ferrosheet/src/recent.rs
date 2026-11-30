@@ -58,17 +58,7 @@ fn parse(s: &str) -> Vec<PathBuf> {
 }
 
 fn store() -> Option<PathBuf> {
-    if cfg!(test) {
-        return None;
-    }
-    let dir = if cfg!(windows) {
-        PathBuf::from(std::env::var_os("APPDATA")?)
-    } else if let Some(x) = std::env::var_os("XDG_CONFIG_HOME") {
-        PathBuf::from(x)
-    } else {
-        PathBuf::from(std::env::var_os("HOME")?).join(".config")
-    };
-    Some(dir.join("ferrosheet").join("recent.txt"))
+    Some(crate::settings::config_dir()?.join("recent.txt"))
 }
 
 #[cfg(test)]

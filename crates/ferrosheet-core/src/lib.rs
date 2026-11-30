@@ -7,6 +7,7 @@ mod formula;
 mod frozen;
 mod layout;
 mod losses;
+mod ods;
 mod pdf;
 mod print;
 mod search;
@@ -16,6 +17,8 @@ mod sort;
 mod styles;
 mod value;
 mod workbook;
+mod xls;
+mod xlsb;
 
 pub use csv::{Encoding, TextFormat, write as write_csv};
 pub use edit::{CellUpdate, EditSession, Fill, LineChange, Lines, NumberFormat, StyleChange};

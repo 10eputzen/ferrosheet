@@ -117,6 +117,16 @@ texts! {
     up_to_date: "Das ist die neueste Version.", "This is the latest version.";
     check_failed: "Suche fehlgeschlagen", "Check failed";
     update_off: "Die Update-Suche ist in dieser Version ausgeschaltet.", "Updates are turned off in this build.";
+    settings: "Einstellungen …", "Settings …";
+    settings_title: "Einstellungen", "Settings";
+    updates: "Updates", "Updates";
+    auto_update: "Automatisch nach Updates suchen (einmal am Tag)",
+        "Check for updates automatically (once a day)";
+    auto_update_hint: "Fragt beim Start GitHub nach der neuesten Version, sonst wird nichts gesendet. Neue Versionen werden im Hintergrund geladen und beim nächsten Start installiert.",
+        "Asks GitHub for the latest version at start; nothing else is sent. New versions download in the background and install at the next start.";
+    beta_channel: "Beta-Versionen erhalten", "Get beta versions";
+    beta_hint: "Vorabversionen mit neuen Funktionen, die noch nicht fertig getestet sind.",
+        "Pre-releases with new features that are not fully tested yet.";
     menu_format: "Format", "Format";
     menu_data: "Daten", "Data";
     sort_ascending: "Aufsteigend sortieren (A–Z)", "Sort ascending (A–Z)";

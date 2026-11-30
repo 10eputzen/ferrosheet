@@ -17,26 +17,38 @@ fn tmp(name: &str) -> PathBuf {
 }
 
 /// The formats fixture: column A 30 characters wide, B 12, the rest default; row 1
-/// 30 pt high, row 4 24 pt; on the second sheet column B 20 characters.
-fn check_formats_layout(file: &str) {
+/// 30 pt high, row 4 24 pt; on the second sheet column B 20 characters. `cols` are the
+/// pixels of those three widths as the file's program measures them.
+fn check_formats_layout(file: &str, cols: [f32; 3]) {
     let mut wb = Workbook::open(&fixture(file), Locale::German).unwrap();
     let s = wb.load_sheet(0).unwrap();
     let l = s.layout();
-    assert_eq!(l.col_width(0), Some(210.0), "{file}");
-    assert_eq!(l.col_width(1), Some(84.0), "{file}");
+    assert_eq!(l.col_width(0), Some(cols[0]), "{file}");
+    assert_eq!(l.col_width(1), Some(cols[1]), "{file}");
     assert_eq!(l.col_width(2), None, "{file}");
     assert_eq!(l.col_width(100), None, "{file}");
     assert_eq!(l.row_height(0), Some(40.0), "{file}");
     assert_eq!(l.row_height(3), Some(32.0), "{file}");
     assert_eq!(l.rows.len(), 2, "{file}: {:?}", l.rows);
     let s = wb.load_sheet(1).unwrap();
-    assert_eq!(s.layout().cols, [(1, 1, 140.0)], "{file}");
+    assert_eq!(s.layout().cols, [(1, 1, cols[2])], "{file}");
     assert!(s.layout().rows.is_empty(), "{file}");
 }
 
 #[test]
 fn xlsx_written_by_libreoffice() {
-    check_formats_layout("formats.xlsx");
+    check_formats_layout("formats.xlsx", [210.0, 84.0, 140.0]);
+}
+
+#[test]
+fn xls() {
+    check_formats_layout("formats.xls", [210.0, 84.0, 140.0]);
+}
+
+#[test]
+fn ods() {
+    // LibreOffice turned the character widths into lengths with its own font metrics
+    check_formats_layout("formats.ods", [222.0, 89.0, 148.0]);
 }
 
 #[test]
@@ -88,10 +100,30 @@ fn big_xlsx_has_its_widths_in_the_preview_and_all_heights_at_the_end() {
 }
 
 #[test]
-fn files_without_sizes_have_an_empty_layout() {
-    for file in ["demo.xlsx", "date.xls", "date.xlsb", "date.ods"] {
+fn sizes_at_the_file_default_are_left_out() {
+    let load = |file: &str| {
         let mut wb = Workbook::open(&fixture(file), Locale::German).unwrap();
-        let s = wb.load_sheet(0).unwrap();
-        assert!(s.layout().rows.is_empty(), "{file}");
-    }
+        wb.load_sheet(0).unwrap().layout().clone()
+    };
+    assert!(load("demo.xlsx").rows.is_empty());
+    // LibreOffice writes every column, the default ones as a range up to the last
+    assert!(load("date.xls").cols.is_empty());
+    assert!(load("date.xlsb").is_empty());
+}
+
+#[test]
+fn xlsb_written_by_sheetjs() {
+    let mut wb = Workbook::open(&fixture("layout.xlsb"), Locale::German).unwrap();
+    let s = wb.load_sheet(0).unwrap();
+    let l = s.layout();
+    // SheetJS turned 210 and 84 pixels into characters of a 6-pixel digit
+    assert_eq!(l.cols, [(0, 0, 245.0), (1, 1, 98.0)], "{l:?}");
+    assert_eq!(l.rows, [(0, 40.0), (3, 32.0)], "{l:?}");
+    assert_eq!(
+        s.merged(0, 2),
+        Some((
+            ferrosheet_core::CellPos::new(0, 0),
+            ferrosheet_core::CellPos::new(0, 2)
+        ))
+    );
 }
