@@ -32,6 +32,8 @@ pub fn run(action: Action) {
             format!("{}: {e}", crate::text::register_failed()),
         ),
     };
+    // The dialog needs zenity here; the terminal sees the outcome without it too.
+    println!("{msg}");
     rfd::MessageDialog::new()
         .set_title(crate::text::APP)
         .set_level(level)
@@ -134,8 +136,8 @@ fn entry(exe: &Path) -> io::Result<String> {
 }
 
 /// Quotes a path for `Exec` as the Desktop Entry Specification asks: in double quotes,
-/// with `"`, `` ` ``, `$` and `\` escaped (the backslash twice, because string values
-/// unescape once before the quoting rules), and `%` doubled.
+/// with `"`, `` ` ``, `$` and `\` escaped by a backslash, which itself is written as `\\`
+/// because string values are unescaped once before the quoting rules; `%` doubled.
 fn quote(exe: &Path) -> io::Result<String> {
     let s = exe
         .to_str()
@@ -145,7 +147,7 @@ fn quote(exe: &Path) -> io::Result<String> {
     for c in s.chars() {
         match c {
             '"' | '`' | '$' => {
-                q.push('\\');
+                q.push_str(r"\\");
                 q.push(c);
             }
             '\\' => q.push_str(r"\\\\"),
@@ -204,7 +206,7 @@ mod tests {
     fn quotes_what_the_exec_key_would_read_otherwise() {
         let q = |s: &str| quote(Path::new(s)).unwrap();
         assert_eq!(q("/opt/x"), "\"/opt/x\"");
-        assert_eq!(q("/a\"b`c$d"), "\"/a\\\"b\\`c\\$d\"");
+        assert_eq!(q("/a\"b`c$d"), r#""/a\\"b\\`c\\$d""#);
         assert_eq!(q(r"/a\b"), r#""/a\\\\b""#);
         assert_eq!(q("/100%/x"), "\"/100%%/x\"");
         // a line break would end the key and start a new one

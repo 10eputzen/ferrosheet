@@ -137,6 +137,33 @@ fn appimage(exe: &Path, image: Option<OsString>, dir: Option<OsString>) -> Optio
     (image.is_absolute() && exe.starts_with(&dir) && image.is_file()).then_some(image)
 }
 
+/// Starts an installed version. An AppImage that runs without FUSE was started with
+/// `--appimage-extract-and-run`; the runtime then unpacks instead of mounting, and the
+/// version started from it has to be started the same way.
+fn launch(program: &Path) -> Command {
+    let mut c = Command::new(program);
+    if extracted() {
+        c.env("APPIMAGE_EXTRACT_AND_RUN", "1");
+    }
+    c
+}
+
+/// True when `APPDIR` is a plain folder rather than a mount (same device as its parent).
+#[cfg(target_os = "linux")]
+fn extracted() -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Some(dir) = std::env::var_os("APPDIR").map(PathBuf::from) else {
+        return false;
+    };
+    let dev = |p: &Path| std::fs::metadata(p).map(|m| m.dev()).ok();
+    matches!((dev(&dir), dir.parent().and_then(dev)), (Some(a), Some(b)) if a == b)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn extracted() -> bool {
+    false
+}
+
 /// The asset to download for an install.
 fn asset_file(appimage: bool) -> String {
     if appimage {
@@ -199,7 +226,7 @@ pub fn restart(args: &[OsString], restore: Option<Restore>) -> Result<(), String
     if pending.exists() {
         swap(&exe, &pending).map_err(|e| e.to_string())?;
     }
-    let mut c = Command::new(&exe);
+    let mut c = launch(&exe);
     if let Some(r) = restore {
         c.arg(r.to_arg());
     }
@@ -243,7 +270,7 @@ pub fn finish() {
         Ok(()) => w.exe,
         Err(_) => old_path(&w.exe),
     };
-    let mut c = Command::new(exe);
+    let mut c = launch(&exe);
     if let Some(r) = w.restore {
         c.arg(r.to_arg());
     }
@@ -316,7 +343,7 @@ pub fn apply_pending(args: &[OsString]) -> bool {
         return false;
     }
     let now = Instant::now();
-    let started = Command::new(&exe).args(args).spawn();
+    let started = launch(&exe).args(args).spawn();
     if started.is_ok_and(|mut child| survives(&mut child, now)) {
         return true;
     }
@@ -392,10 +419,12 @@ fn download_into(version: &str, appimage: bool, dir: &Path, pending: &Path) -> R
     // Run it once now, hidden: proves it starts at all, and the virus scanner checks a
     // new exe on its first start, which can take seconds. Done here, the restart later
     // is instant.
-    let out = hidden(&unpacked)
-        .arg("--version")
-        .output()
-        .map_err(|e| e.to_string())?;
+    let mut probe = hidden(&unpacked);
+    if appimage {
+        // Unpacked, so the check does not depend on FUSE.
+        probe.env("APPIMAGE_EXTRACT_AND_RUN", "1");
+    }
+    let out = probe.arg("--version").output().map_err(|e| e.to_string())?;
     let said = String::from_utf8_lossy(&out.stdout);
     if !out.status.success()
         || !(said.trim().is_empty() || said.trim() == format!("ferrosheet {version}"))
