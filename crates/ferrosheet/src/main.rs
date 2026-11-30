@@ -7,6 +7,9 @@ mod loader;
 mod recent;
 #[cfg(windows)]
 mod register;
+#[cfg(target_os = "linux")]
+#[path = "register_linux.rs"]
+mod register;
 mod rows;
 mod text;
 mod update;
@@ -21,7 +24,7 @@ fn main() -> eframe::Result {
         println!("ferrosheet {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     if let Some(flag) = arg.as_ref().and_then(|a| a.to_str()) {
         let action = match flag {
             "--register" => Some(register::Action::Register),
@@ -34,7 +37,7 @@ fn main() -> eframe::Result {
         }
     }
     // Moved the exe after registering: point the association at the new place.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     register::refresh_if_moved();
     // An update downloaded last time: swap it in and start that instead.
     if restore.is_none() && update::apply_pending(&args) {
