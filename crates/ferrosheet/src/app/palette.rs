@@ -186,7 +186,7 @@ impl App {
                 .unwrap_or_default();
             add(text::recent(), &name, "", Cmd::OpenRecent(p));
         }
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         add(file, text::set_default(), "", Cmd::Register);
         add(file, text::settings(), "", Cmd::Settings);
         add(help, text::about(), "", Cmd::About);

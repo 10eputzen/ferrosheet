@@ -80,8 +80,8 @@ enum Cmd {
     Settings,
     /// Open the command palette.
     Palette,
-    /// Add ferrosheet to "Open with" and open the default-apps settings.
-    #[cfg(windows)]
+    /// Make ferrosheet the app for spreadsheets (on Windows: "Open with" and the settings).
+    #[cfg(any(windows, target_os = "linux"))]
     Register,
 }
 
@@ -550,7 +550,7 @@ impl App {
             Cmd::About => self.about = true,
             Cmd::Settings => self.settings_open = true,
             Cmd::Palette => self.palette = Some(palette::Palette::new()),
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             Cmd::Register => crate::register::run(crate::register::Action::Register),
             Cmd::SelectCols | Cmd::SelectRows | Cmd::FitCols | Cmd::FitRows => {
                 self.whole_lines(&cmd)
@@ -1100,7 +1100,7 @@ impl App {
                     Cmd::SaveAs,
                 );
                 ui.separator();
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "linux"))]
                 item(ui, &mut cmd, text::set_default(), "", true, Cmd::Register);
                 item(ui, &mut cmd, text::settings(), "", true, Cmd::Settings);
                 ui.separator();

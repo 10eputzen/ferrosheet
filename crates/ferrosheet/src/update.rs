@@ -17,6 +17,9 @@
 //! the new one exits with an error within [`TRIAL`], the old one is put back, started
 //! again, and that version is skipped from then on.
 //!
+//! Run from an AppImage, the AppImage file itself is what gets replaced: the release
+//! has a signed `.AppImage` next to the archives, and nothing needs unpacking.
+//!
 //! Uses the `curl` and `tar` that ship with Windows 11 and every Linux desktop, so no
 //! HTTP or archive code is linked in. The settings dialog turns the automatic check off;
 //! `FERROSHEET_NO_UPDATE` turns every check off; debug builds never check.
@@ -42,6 +45,8 @@ const ASSET: &str = "ferrosheet-linux-x86_64";
 const ARCHIVE: &str = "tar.gz";
 #[cfg(not(windows))]
 const BIN: &str = "ferrosheet";
+/// The release asset for an install that runs from an AppImage.
+const APPIMAGE: &str = "ferrosheet-linux-x86_64.AppImage";
 
 /// Public half of the release signing key (raw ed25519). The private half is the
 /// repository secret `UPDATE_SIGNING_KEY` and never leaves CI.
@@ -99,6 +104,77 @@ pub fn take_restore(mut args: Vec<OsString>) -> (Option<Restore>, Vec<OsString>)
     (restore, args)
 }
 
+/// What an update replaces: the AppImage this process runs from, or else its executable.
+pub struct Installed {
+    pub path: PathBuf,
+    appimage: bool,
+}
+
+pub fn installed() -> std::io::Result<Installed> {
+    let exe = std::env::current_exe()?;
+    #[cfg(target_os = "linux")]
+    if let Some(path) = appimage(
+        &exe,
+        std::env::var_os("APPIMAGE"),
+        std::env::var_os("APPDIR"),
+    ) {
+        return Ok(Installed {
+            path,
+            appimage: true,
+        });
+    }
+    Ok(Installed {
+        path: exe,
+        appimage: false,
+    })
+}
+
+/// The AppImage runtime sets `APPIMAGE` (the file) and `APPDIR` (where it is mounted).
+/// A program started from inside an AppImage inherits both, so they only count when
+/// this executable lies inside that mount.
+#[cfg(target_os = "linux")]
+fn appimage(exe: &Path, image: Option<OsString>, dir: Option<OsString>) -> Option<PathBuf> {
+    let (image, dir) = (PathBuf::from(image?), PathBuf::from(dir?));
+    let dir = dir.canonicalize().unwrap_or(dir);
+    (image.is_absolute() && exe.starts_with(&dir) && image.is_file()).then_some(image)
+}
+
+/// Starts an installed version. An AppImage that runs without FUSE was started with
+/// `--appimage-extract-and-run`; the runtime then unpacks instead of mounting, and the
+/// version started from it has to be started the same way.
+fn launch(program: &Path) -> Command {
+    let mut c = Command::new(program);
+    if extracted() {
+        c.env("APPIMAGE_EXTRACT_AND_RUN", "1");
+    }
+    c
+}
+
+/// True when `APPDIR` is a plain folder rather than a mount (same device as its parent).
+#[cfg(target_os = "linux")]
+fn extracted() -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Some(dir) = std::env::var_os("APPDIR").map(PathBuf::from) else {
+        return false;
+    };
+    let dev = |p: &Path| std::fs::metadata(p).map(|m| m.dev()).ok();
+    matches!((dev(&dir), dir.parent().and_then(dev)), (Some(a), Some(b)) if a == b)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn extracted() -> bool {
+    false
+}
+
+/// The asset to download for an install.
+fn asset_file(appimage: bool) -> String {
+    if appimage {
+        APPIMAGE.into()
+    } else {
+        format!("{ASSET}.{ARCHIVE}")
+    }
+}
+
 /// Starts the check and download in the background; the receiver yields the version
 /// once it is downloaded and ready to swap in, or why there is none. With `beta`,
 /// pre-releases are installed too.
@@ -153,12 +229,12 @@ fn look_for_update(beta: bool) -> Found {
 
 /// Swaps in a downloaded update and starts it with `args`. The caller then closes.
 pub fn restart(args: &[OsString], restore: Option<Restore>) -> Result<(), String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe = installed().map_err(|e| e.to_string())?.path;
     let pending = pending_path(&exe);
     if pending.exists() {
         swap(&exe, &pending).map_err(|e| e.to_string())?;
     }
-    let mut c = Command::new(&exe);
+    let mut c = launch(&exe);
     if let Some(r) = restore {
         c.arg(r.to_arg());
     }
@@ -202,7 +278,7 @@ pub fn finish() {
         Ok(()) => w.exe,
         Err(_) => old_path(&w.exe),
     };
-    let mut c = Command::new(exe);
+    let mut c = launch(&exe);
     if let Some(r) = w.restore {
         c.arg(r.to_arg());
     }
@@ -252,9 +328,9 @@ fn roll_back(exe: &Path) -> std::io::Result<()> {
 }
 
 fn is_skipped(version: &str) -> bool {
-    std::env::current_exe()
+    installed()
         .ok()
-        .and_then(|exe| std::fs::read_to_string(note_path(&exe, "skip-version")).ok())
+        .and_then(|i| std::fs::read_to_string(note_path(&i.path, "skip-version")).ok())
         .is_some_and(|v| v.trim() == version)
 }
 
@@ -262,7 +338,7 @@ fn is_skipped(version: &str) -> bool {
 /// when the new version was started and this process should end. If it fails right
 /// away, the swap is undone and this (old) version goes on starting.
 pub fn apply_pending(args: &[OsString]) -> bool {
-    let Ok(exe) = std::env::current_exe() else {
+    let Ok(Installed { path: exe, .. }) = installed() else {
         return false;
     };
     let pending = pending_path(&exe);
@@ -275,7 +351,7 @@ pub fn apply_pending(args: &[OsString]) -> bool {
         return false;
     }
     let now = Instant::now();
-    let started = Command::new(&exe).args(args).spawn();
+    let started = launch(&exe).args(args).spawn();
     if started.is_ok_and(|mut child| survives(&mut child, now)) {
         return true;
     }
@@ -288,7 +364,7 @@ pub fn apply_pending(args: &[OsString]) -> bool {
 /// longer than the trial the old process waits for (it may still need the file to roll
 /// back). On Windows the old process may still be closing, so this retries.
 pub fn clean_up() {
-    let Ok(exe) = std::env::current_exe() else {
+    let Ok(Installed { path: exe, .. }) = installed() else {
         return;
     };
     let old = old_path(&exe);
@@ -308,20 +384,23 @@ pub fn clean_up() {
 
 /// Downloads `version` and leaves its executable next to the running one.
 fn download(version: &str) -> Result<(), String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let Installed {
+        path: exe,
+        appimage,
+    } = installed().map_err(|e| e.to_string())?;
     // Staged next to the exe, not in the shared temp dir: that folder has to be
     // writable for the swap anyway, and other users cannot plant files in it.
     let parent = exe.parent().ok_or("no folder for the executable")?;
     let dir = parent.join(format!(".ferrosheet-update-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir(&dir).map_err(|e| e.to_string())?;
-    let result = download_into(version, &dir, &pending_path(&exe));
+    let result = download_into(version, appimage, &dir, &pending_path(&exe));
     let _ = std::fs::remove_dir_all(&dir);
     result
 }
 
-fn download_into(version: &str, dir: &Path, pending: &Path) -> Result<(), String> {
-    let file = format!("{ASSET}.{ARCHIVE}");
+fn download_into(version: &str, appimage: bool, dir: &Path, pending: &Path) -> Result<(), String> {
+    let file = asset_file(appimage);
     let archive = dir.join(&file);
     let sig = dir.join(format!("{file}.sig"));
     let url = format!("https://github.com/{REPO}/releases/download/v{version}/{file}");
@@ -338,15 +417,22 @@ fn download_into(version: &str, dir: &Path, pending: &Path) -> Result<(), String
     if !verify(&PUBLIC_KEY, &data, &sig, version, &file) {
         return Err(format!("{file}: invalid signature"));
     }
-    run(cmd("tar").arg("-xf").arg(&archive).arg("-C").arg(dir))?;
-    let unpacked = dir.join(ASSET).join(BIN);
+    let unpacked = if appimage {
+        make_executable(&archive).map_err(|e| e.to_string())?;
+        archive
+    } else {
+        run(cmd("tar").arg("-xf").arg(&archive).arg("-C").arg(dir))?;
+        dir.join(ASSET).join(BIN)
+    };
     // Run it once now, hidden: proves it starts at all, and the virus scanner checks a
     // new exe on its first start, which can take seconds. Done here, the restart later
     // is instant.
-    let out = hidden(&unpacked)
-        .arg("--version")
-        .output()
-        .map_err(|e| e.to_string())?;
+    let mut probe = hidden(&unpacked);
+    if appimage {
+        // Unpacked, so the check does not depend on FUSE.
+        probe.env("APPIMAGE_EXTRACT_AND_RUN", "1");
+    }
+    let out = probe.arg("--version").output().map_err(|e| e.to_string())?;
     let said = String::from_utf8_lossy(&out.stdout);
     if !out.status.success()
         || !(said.trim().is_empty() || said.trim() == format!("ferrosheet {version}"))
@@ -375,6 +461,17 @@ fn verify(key: &[u8; 32], data: &[u8], sig: &[u8], version: &str, file: &str) ->
 
 fn signed_suffix(version: &str, file: &str) -> String {
     format!("\nferrosheet v{version} {file}\n")
+}
+
+#[cfg(unix)]
+fn make_executable(file: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755))
+}
+
+#[cfg(not(unix))]
+fn make_executable(_: &Path) -> std::io::Result<()> {
+    Ok(())
 }
 
 #[cfg(not(windows))]
@@ -665,6 +762,40 @@ mod tests {
         // the trial is over: a later exit no longer counts
         let late = Instant::now() - TRIAL;
         assert!(survives(&mut start(fail), late));
+    }
+
+    #[test]
+    fn appimage_installs_update_the_appimage_file() {
+        assert_eq!(asset_file(true), "ferrosheet-linux-x86_64.AppImage");
+        assert!(asset_file(false).starts_with(ASSET));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn trusts_the_appimage_variables_only_inside_the_mount() {
+        let dir = std::env::temp_dir().join("ferrosheet-appimage-test");
+        let _ = std::fs::remove_dir_all(&dir);
+        let mount = dir.join(".mount_ferro");
+        std::fs::create_dir_all(mount.join("usr/bin")).unwrap();
+        let image = dir.join("ferrosheet.AppImage");
+        std::fs::write(&image, "image").unwrap();
+        let mount = mount.canonicalize().unwrap();
+        let inside = mount.join("usr/bin/ferrosheet");
+        let some = |p: &Path| Some(p.as_os_str().to_owned());
+
+        assert_eq!(
+            appimage(&inside, some(&image), some(&mount)),
+            Some(image.clone())
+        );
+        // a tarball build started from an AppImage's environment
+        let outside = dir.join("ferrosheet");
+        assert_eq!(appimage(&outside, some(&image), some(&mount)), None);
+        // not an AppImage at all, or the file is gone
+        assert_eq!(appimage(&inside, None, None), None);
+        assert_eq!(appimage(&inside, some(&image), None), None);
+        let gone = dir.join("moved.AppImage");
+        assert_eq!(appimage(&inside, some(&gone), some(&mount)), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
