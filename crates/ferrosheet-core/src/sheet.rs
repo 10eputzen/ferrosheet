@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-use crate::{CellPos, CellValue, Locale, Selection};
+use crate::{CellPos, CellValue, Layout, Locale, Selection};
 
 /// Horizontal alignment set on a cell; without one, numbers go right and text left.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -69,6 +69,8 @@ pub struct Sheet {
     file_styles: FileStyles,
     /// Merged cell ranges (top left, bottom right).
     merges: Vec<(CellPos, CellPos)>,
+    /// Column widths and row heights from the file.
+    layout: Layout,
     /// Lower-cased display text, built on first search.
     lower: OnceLock<Vec<Box<str>>>,
 }
@@ -152,6 +154,17 @@ impl Sheet {
         }
         self.merges = merges;
         self
+    }
+
+    /// Sets the column widths and row heights read from the file.
+    pub(crate) fn with_layout(mut self, layout: Layout) -> Sheet {
+        self.layout = layout.clip_rows(self.rows);
+        self
+    }
+
+    /// Column widths and row heights the file sets.
+    pub fn layout(&self) -> &Layout {
+        &self.layout
     }
 
     /// Replaces the merged ranges, e.g. after lines moved.
