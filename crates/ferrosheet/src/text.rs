@@ -200,12 +200,15 @@ texts! {
     #[cfg(windows)]
     registered: "ferrosheet ist jetzt unter „Öffnen mit“ eingetragen. In den Einstellungen, die sich gerade öffnen, kannst du es als Standard-App festlegen.",
         "ferrosheet is now listed under \"Open with\". In the settings page that just opened you can make it the default app.";
-    #[cfg(windows)]
+    #[cfg(target_os = "linux")]
+    registered: "ferrosheet öffnet jetzt Tabellen per Doppelklick und steht im Anwendungsmenü.",
+        "ferrosheet now opens spreadsheets on double-click and is listed in the application menu.";
+    #[cfg(any(windows, target_os = "linux"))]
     unregistered: "ferrosheet ist nicht mehr mit Tabellen verknüpft.",
         "ferrosheet is no longer associated with spreadsheets.";
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     set_default: "Als Standard-App festlegen …", "Set as default app …";
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     register_failed: "Verknüpfung fehlgeschlagen", "Association failed";
 }
 

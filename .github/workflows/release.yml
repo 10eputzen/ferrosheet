@@ -72,6 +72,31 @@ jobs:
           mkdir -p dist/${{ matrix.name }}
           cp target/release/ferrosheet dist/${{ matrix.name }}/
           tar -C dist -czf ${{ matrix.name }}.tar.gz ${{ matrix.name }}
+      # The AppImage carries the desktop entry (with the MIME types) and the icon, so
+      # integration tools and `ferrosheet --register` can associate the file types.
+      - name: AppImage (Linux)
+        if: runner.os == 'Linux'
+        env:
+          TOOL_URL: https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
+          TOOL_SHA256: ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
+        run: |
+          sudo apt-get install -y desktop-file-utils
+          curl -fsSL -o appimagetool "$TOOL_URL"
+          echo "$TOOL_SHA256  appimagetool" | sha256sum -c -
+          chmod +x appimagetool
+          app=AppDir
+          install -Dm755 target/release/ferrosheet $app/usr/bin/ferrosheet
+          install -Dm644 crates/ferrosheet/assets/ferrosheet.desktop $app/usr/share/applications/ferrosheet.desktop
+          install -Dm644 crates/ferrosheet/assets/icon.png $app/usr/share/icons/hicolor/256x256/apps/ferrosheet.png
+          cp $app/usr/share/applications/ferrosheet.desktop $app/usr/share/icons/hicolor/256x256/apps/ferrosheet.png $app/
+          ln -s ferrosheet.png $app/.DirIcon
+          ln -s usr/bin/ferrosheet $app/AppRun
+          # Clean environment: on GitHub runners appimagetool would otherwise embed
+          # update information for a zsync file this project does not publish.
+          env -i PATH="$PATH" HOME="$HOME" ARCH=x86_64 ./appimagetool --appimage-extract-and-run --no-appstream $app ${{ matrix.name }}.AppImage
+          ./${{ matrix.name }}.AppImage --appimage-extract-and-run --version | tee version.txt
+          grep -qx "ferrosheet $(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)" version.txt
+          rm -rf appimagetool $app version.txt
       - name: Package (Windows)
         if: runner.os == 'Windows'
         shell: bash
@@ -172,7 +197,7 @@ jobs:
           test -n "$UPDATE_SIGNING_KEY" || { echo "secret UPDATE_SIGNING_KEY missing"; exit 1; }
           key=$(mktemp)
           printf '%s\n' "$UPDATE_SIGNING_KEY" > "$key"
-          for f in ferrosheet-*.zip ferrosheet-*.tar.gz ferrosheet-*-setup.exe; do
+          for f in ferrosheet-*.zip ferrosheet-*.tar.gz ferrosheet-*-setup.exe ferrosheet-*.AppImage; do
             { cat "$f"; printf '\nferrosheet %s %s\n' "$TAG" "$f"; } > msg
             openssl pkeyutl -sign -inkey "$key" -rawin -in msg -out "$f.sig"
           done
