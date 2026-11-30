@@ -6,7 +6,13 @@ use std::path::{Path, PathBuf};
 
 use ferrosheet_core::{Locale, Workbook};
 
-const FIXTURES: [&str; 4] = ["date.xls", "date.xlsb", "date.ods", "demo.xlsx"];
+const FIXTURES: [&str; 5] = [
+    "date.xls",
+    "date.xlsb",
+    "date.ods",
+    "demo.xlsx",
+    "formats.xlsx",
+];
 
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
