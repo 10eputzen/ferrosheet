@@ -242,7 +242,7 @@ pub struct App {
     /// A PDF being written for export or printing.
     pdf: Option<PdfJob>,
     /// Private folder for print PDFs: created on the first print, removed at exit.
-    print_dir: Option<tempfile::TempDir>,
+    print_dir: Option<export::PrintDir>,
     update: Update,
     /// The About dialog is open.
     about: bool,

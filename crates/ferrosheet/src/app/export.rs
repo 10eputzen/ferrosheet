@@ -160,19 +160,66 @@ fn print_range(sheet: &Sheet, sel: &Selection) -> Option<(CellPos, CellPos)> {
     Some((CellPos::new(0, 0), last))
 }
 
-/// The folder for print PDFs. Not a fixed name in the shared temp folder, where another
-/// user could create it first (and read the PDFs or plant symlinks): a new folder with a
-/// random name that only this user can open, kept for the rest of the run.
-fn print_dir(slot: &mut Option<tempfile::TempDir>) -> std::io::Result<&Path> {
-    // also when the system's temp cleaner removed it in the meantime
-    if slot.as_ref().is_none_or(|d| !d.path().is_dir()) {
+/// The folder for print PDFs, see [`print_dir`].
+pub(super) struct PrintDir {
+    dir: tempfile::TempDir,
+    /// Device, inode and owner at creation, to tell our folder from one put in its place.
+    #[cfg(unix)]
+    id: (u64, u64, u32),
+}
+
+impl PrintDir {
+    fn create() -> std::io::Result<Self> {
         let mut b = tempfile::Builder::new();
         b.prefix("ferrosheet-print-");
         #[cfg(unix)]
         b.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700));
-        *slot = Some(b.tempdir()?);
+        let dir = b.tempdir()?;
+        #[cfg(unix)]
+        let id = {
+            use std::os::unix::fs::MetadataExt;
+            let m = std::fs::symlink_metadata(dir.path())?;
+            (m.dev(), m.ino(), m.uid())
+        };
+        Ok(PrintDir {
+            dir,
+            #[cfg(unix)]
+            id,
+        })
     }
-    Ok(slot.as_ref().expect("set above").path())
+
+    /// Still the folder this run created: not removed, and not replaced by another
+    /// folder or a symlink under the same name.
+    fn intact(&self) -> bool {
+        let Ok(m) = std::fs::symlink_metadata(self.dir.path()) else {
+            return false;
+        };
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            use std::os::unix::fs::PermissionsExt;
+            // inode numbers get reused, so also owner and mode
+            if (m.dev(), m.ino(), m.uid()) != self.id || m.permissions().mode() & 0o777 != 0o700 {
+                return false;
+            }
+        }
+        m.is_dir()
+    }
+}
+
+/// The folder for print PDFs. Not a fixed name in the shared temp folder, where another
+/// user could create it first (and read the PDFs or plant symlinks): a new folder with a
+/// random name that only this user can open, kept for the rest of the run.
+fn print_dir(slot: &mut Option<PrintDir>) -> std::io::Result<&Path> {
+    // a new one when the system's temp cleaner removed it, or anything else took its place
+    if !slot.as_ref().is_some_and(PrintDir::intact) {
+        // whatever is at the old path now is not ours: leave it, do not clean it up
+        if let Some(old) = slot.take() {
+            let _ = old.dir.keep();
+        }
+        *slot = Some(PrintDir::create()?);
+    }
+    Ok(slot.as_ref().expect("set above").dir.path())
 }
 
 /// Writes `pdf` to `path`. For printing, a file still open in a viewer is not
@@ -281,9 +328,21 @@ mod tests {
         // a second run gets a different folder
         let mut other = None;
         assert_ne!(print_dir(&mut other).unwrap(), dir);
-        // gone after a temp cleanup: created again
+        // gone after a temp cleanup: a new one
         std::fs::remove_dir(&dir).unwrap();
-        assert!(print_dir(&mut slot).unwrap().is_dir());
+        let again = print_dir(&mut slot).unwrap().to_owned();
+        assert!(again.is_dir());
+        // someone else's folder under the same name is not used (Unix: shared temp folder)
+        #[cfg(unix)]
+        {
+            std::fs::remove_dir(&again).unwrap();
+            std::fs::create_dir(&again).unwrap();
+            let third = print_dir(&mut slot).unwrap().to_owned();
+            assert_ne!(third, again);
+            // and not deleted along with the run's folder
+            assert!(again.is_dir());
+            std::fs::remove_dir(&again).unwrap();
+        }
     }
 
     #[test]
