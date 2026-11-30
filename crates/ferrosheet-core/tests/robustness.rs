@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use ferrosheet_core::{Locale, Workbook};
 
-const FIXTURES: [&str; 8] = [
+const FIXTURES: [&str; 9] = [
     "date.xls",
     "date.xlsb",
     "date.ods",
@@ -14,6 +14,7 @@ const FIXTURES: [&str; 8] = [
     "formats.xlsx",
     "formats.ods",
     "formats.xls",
+    "layout.xlsb",
     "native.ods",
 ];
 

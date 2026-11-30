@@ -16,5 +16,9 @@ a title merged over A1:C1, column widths (A 30, B 12 characters) and row heights
 cell style with an automatic style based on it, a column default cell style, repeated
 tall rows and a cell merged over two rows and columns.
 
+`layout.xlsb` was written by SheetJS 0.18.5: column widths, row heights and a title
+merged over A1:C1. `tests/styles.rs` gives it a styles part written from the MS-XLSB
+record layouts to check the cell formats, as no Excel is at hand to write one.
+
 The robustness tests truncate and corrupt it; other `.xlsx` test files are generated at
 test time with `rust_xlsxwriter`, so their content is defined in the tests.

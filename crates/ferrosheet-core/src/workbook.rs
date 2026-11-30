@@ -281,6 +281,13 @@ fn file_look(
     rows: u32,
     cols: u32,
 ) -> (FileStyles, Vec<(CellPos, CellPos)>, Layout) {
+    if let Sheets::Xlsb(_) = inner {
+        let look = guard(|| Ok(crate::xlsb::read(path, name, rows, cols)))
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        return (look.styles, look.merges, look.layout);
+    }
     if let Sheets::Ods(_) = inner {
         let look = guard(|| Ok(crate::ods::read(path, idx, rows, cols)))
             .ok()

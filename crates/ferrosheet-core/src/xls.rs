@@ -124,9 +124,9 @@ impl Globals {
                 0x0092 => {
                     // PALETTE: replaces colours 8 and up
                     let n = u16_at(b, 0).unwrap_or(0) as usize;
-                    for i in 0..n.min(DEFAULT_PALETTE.len()) {
+                    for (i, slot) in g.palette.iter_mut().take(n).enumerate() {
                         if let Some(c) = b.get(2 + i * 4..5 + i * 4) {
-                            g.palette[i] = [c[0], c[1], c[2]];
+                            *slot = [c[0], c[1], c[2]];
                         }
                     }
                 }
@@ -296,13 +296,25 @@ fn short_string(b: &[u8], at: usize) -> Option<String> {
     if wide {
         let units: Vec<u16> = chars
             .get(..n * 2)?
-            .chunks_exact(2)
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&c| u16::from_le_bytes(c))
             .collect();
         Some(String::from_utf16_lossy(&units))
     } else {
         // Latin-1
         Some(chars.get(..n)?.iter().map(|&c| char::from(c)).collect())
+    }
+}
+
+/// Colour `i` of the default palette (also used by xlsb); `None` for the automatic
+/// colours (64 and up).
+pub(crate) fn indexed_color(i: u32) -> Option<[u8; 3]> {
+    match i {
+        0..=7 => Some(BASIC[i as usize]),
+        8..=63 => Some(DEFAULT_PALETTE[i as usize - 8]),
+        _ => None,
     }
 }
 

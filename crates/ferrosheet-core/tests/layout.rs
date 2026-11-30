@@ -110,3 +110,20 @@ fn sizes_at_the_file_default_are_left_out() {
     assert!(load("date.xls").cols.is_empty());
     assert!(load("date.xlsb").is_empty());
 }
+
+#[test]
+fn xlsb_written_by_sheetjs() {
+    let mut wb = Workbook::open(&fixture("layout.xlsb"), Locale::German).unwrap();
+    let s = wb.load_sheet(0).unwrap();
+    let l = s.layout();
+    // SheetJS turned 210 and 84 pixels into characters of a 6-pixel digit
+    assert_eq!(l.cols, [(0, 0, 245.0), (1, 1, 98.0)], "{l:?}");
+    assert_eq!(l.rows, [(0, 40.0), (3, 32.0)], "{l:?}");
+    assert_eq!(
+        s.merged(0, 2),
+        Some((
+            ferrosheet_core::CellPos::new(0, 0),
+            ferrosheet_core::CellPos::new(0, 2)
+        ))
+    );
+}
