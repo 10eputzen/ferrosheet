@@ -52,6 +52,9 @@ question was: why not port that small piece to Rust?
 - Freeze the top row, the first column or everything above and left of the cursor
   (*View → Freeze panes*); frozen panes stored in an xlsx are shown that way when it opens
 - Resize columns and rows by dragging, double-click an edge to fit the content
+- Export the sheet or the selection as a PDF on A4 pages, with the column widths, fills,
+  fonts and grid lines of the screen (*File → Export as PDF*); Ctrl+P opens that PDF in the
+  system's viewer for printing
 - Every command, sheet and recent file a few keystrokes away: Ctrl+Shift+P opens a
   searchable list with the shortcut of each command
 - Light and dark mode, following the system
@@ -116,6 +119,7 @@ cargo install --path crates/ferrosheet
 | Ctrl+Z, Ctrl+Y | Undo, redo |
 | Ctrl+B, Ctrl+I | Bold, italic |
 | Ctrl+S, Ctrl+Shift+S | Save, save as `.xlsx` |
+| Ctrl+P | Print: opens the sheet or selection as a PDF in the system's viewer |
 | Ctrl+Arrows, Home/End, Ctrl+Home/End | Jump to the edge of the sheet or row |
 | Page Up / Page Down | Scroll a screen |
 | Ctrl+A | Select everything |
@@ -138,7 +142,8 @@ Everything is also in the menu bar (File, Edit, View, Format, Data).
 ## How it is built
 
 - [`ferrosheet-core`](crates/ferrosheet-core): reading files via [calamine](https://github.com/tafia/calamine),
-  value formatting, selection, search and copy. No UI dependency.
+  value formatting, selection, search and copy, page layout and PDF writing via
+  [krilla](https://github.com/LaurenzV/krilla). No UI dependency.
 - [`ferrosheet`](crates/ferrosheet): the app, [egui](https://github.com/emilk/egui)/eframe. Loading
   runs on a background thread; the grid only paints the visible cells, so a million rows
   scroll as smoothly as ten.

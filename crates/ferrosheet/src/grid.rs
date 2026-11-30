@@ -307,6 +307,20 @@ impl GridState {
         }
     }
 
+    /// Widths of columns `cols` and heights of rows `rows` at 100 % zoom, for printing.
+    pub fn sizes(
+        &self,
+        cols: std::ops::Range<u32>,
+        rows: std::ops::Range<u32>,
+    ) -> (Vec<f32>, Vec<f32>) {
+        let z = if self.zoom > 0.0 { self.zoom } else { 1.0 };
+        let widths = cols
+            .map(|c| self.col_widths.get(c as usize).map_or(DEFAULT_W, |w| w / z))
+            .collect();
+        let heights = rows.map(|r| self.row_heights.height(r) / z).collect();
+        (widths, heights)
+    }
+
     /// Stores widths and heights for `zoom` (1.0 = 100 %).
     fn apply_zoom(&mut self, zoom: f32) {
         let old = if self.zoom > 0.0 { self.zoom } else { 1.0 };

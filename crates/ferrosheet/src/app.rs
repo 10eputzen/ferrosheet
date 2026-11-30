@@ -1,6 +1,7 @@
 //! Application state and the frame-by-frame UI.
 
 mod editing;
+mod export;
 mod palette;
 
 use std::collections::{HashMap, VecDeque};
@@ -16,6 +17,7 @@ use ferrosheet_core::{
 };
 
 use editing::{After, Copied, Engine, Op};
+use export::PdfJob;
 
 use crate::grid::{self, Fit, GridOut, GridState};
 use crate::loader::{LoadMsg, Loader};
@@ -36,6 +38,8 @@ enum Cmd {
     OpenRecent(PathBuf),
     Save,
     SaveAs,
+    ExportPdf,
+    Print,
     Exit,
     Undo,
     Redo,
@@ -231,6 +235,8 @@ pub struct App {
     error_title: Option<&'static str>,
     search: Search,
     status: Option<(String, f64)>,
+    /// A PDF being written for export or printing.
+    pdf: Option<PdfJob>,
     update: Update,
     /// The About dialog is open.
     about: bool,
@@ -493,6 +499,8 @@ impl App {
             Cmd::OpenRecent(p) => self.request_open(ctx, p),
             Cmd::Save => self.save(ctx, None),
             Cmd::SaveAs => self.save_as(ctx, None),
+            Cmd::ExportPdf => self.export_pdf_dialog(ctx),
+            Cmd::Print => self.print(ctx),
             Cmd::Exit => ctx.send_viewport_cmd(ViewportCommand::Close),
             Cmd::Undo => self.undo(ctx, false),
             Cmd::Redo => self.undo(ctx, true),
@@ -964,6 +972,7 @@ impl App {
                 }
                 Key::Tab if cell => self.commit_edit(ctx, Some((0, if m.shift { -1 } else { 1 }))),
                 Key::Escape if cell => self.cancel_edit(ctx),
+                Key::P if ctrl => self.run(ctx, Cmd::Print),
                 Key::S if ctrl && m.shift => self.save_as(ctx, None),
                 Key::S if ctrl => self.save(ctx, None),
                 Key::O if ctrl => self.open_dialog(ctx),
@@ -1086,6 +1095,10 @@ impl App {
                     doc,
                     Cmd::SaveAs,
                 );
+                ui.separator();
+                let idle = doc && self.pdf.is_none();
+                item(ui, &mut cmd, text::export_pdf(), "", idle, Cmd::ExportPdf);
+                item(ui, &mut cmd, text::print(), "Ctrl+P", idle, Cmd::Print);
                 ui.separator();
                 #[cfg(windows)]
                 {
@@ -1681,6 +1694,7 @@ impl eframe::App for App {
         self.receive(&ctx);
         self.poll_engine(&ctx);
         self.poll_update(&ctx);
+        self.poll_pdf(&ctx);
 
         if ctx.input(|i| i.viewport().close_requested()) && self.dirty() && !self.allow_close {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
@@ -2945,6 +2959,28 @@ mod tests {
 
     fn selection(h: &mut Harness<'_, App>) -> Selection {
         h.state_mut().active_view().unwrap().grid.selection
+    }
+
+    #[test]
+    fn export_as_pdf_writes_the_sheet_and_ctrl_p_prints_it() {
+        let mut h = open(demo());
+        let dir = std::env::temp_dir().join("ferrosheet-tests").join("pdf");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("demo.pdf");
+        let ctx = h.ctx.clone();
+        h.state_mut().export_pdf(&ctx, path.clone(), false);
+        h.run();
+        h.get_by_label(text::pdf_working());
+        settle(&mut h, |app| !app.pdf_busy());
+        assert!(std::fs::read(&path).unwrap().starts_with(b"%PDF-"));
+        assert_eq!(status(&h), Some(text::pdf_saved("demo.pdf")));
+
+        // Ctrl+P writes to the temp folder and hands the file to the PDF viewer
+        h.key_press_modifiers(Modifiers::COMMAND, Key::P);
+        settle(&mut h, |app| !app.pdf_busy());
+        assert_eq!(status(&h).as_deref(), Some(text::pdf_opened()));
+        assert!(h.state().error.is_none());
     }
 
     #[test]

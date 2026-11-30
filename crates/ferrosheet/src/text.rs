@@ -130,6 +130,13 @@ texts! {
     no_recent: "Noch keine Dateien", "No files yet";
     open_button: "Datei öffnen …", "Open file …";
     save_as: "Speichern unter …", "Save as …";
+    export_pdf: "Als PDF exportieren …", "Export as PDF …";
+    print: "Drucken …", "Print …";
+    pdf_filter: "PDF-Dokument", "PDF document";
+    pdf_working: "PDF wird erstellt …", "Creating PDF …";
+    pdf_failed: "PDF-Export fehlgeschlagen", "PDF export failed";
+    pdf_opened: "PDF zum Drucken geöffnet", "PDF opened for printing";
+    nothing_to_print: "Nichts zu drucken: das Blatt ist leer", "Nothing to print: the sheet is empty";
     exit: "Beenden", "Exit";
     undo: "Rückgängig", "Undo";
     redo: "Wiederholen", "Redo";
@@ -307,6 +314,26 @@ fn loss_name(l: Loss) -> &'static str {
             "charts, pictures or shapes",
         ),
         Loss::PivotTables => pick("Pivot-Tabellen", "pivot tables"),
+    }
+}
+
+pub fn pdf_saved(name: &str) -> String {
+    match lang() {
+        Lang::De => format!("PDF gespeichert: {name}"),
+        Lang::En => format!("PDF saved: {name}"),
+    }
+}
+
+pub fn too_many_pages(pages: usize, max: usize) -> String {
+    match lang() {
+        Lang::De => format!(
+            "Das wären {pages} Seiten, höchstens {max} gehen. Bitte einen kleineren Bereich markieren."
+        ),
+        Lang::En => {
+            format!(
+                "That would be {pages} pages, at most {max} are possible. Select a smaller range."
+            )
+        }
     }
 }
 

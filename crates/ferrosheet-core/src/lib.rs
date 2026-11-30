@@ -6,6 +6,8 @@ mod edit;
 mod formula;
 mod frozen;
 mod losses;
+mod pdf;
+mod print;
 mod search;
 mod selection;
 mod sheet;
@@ -22,6 +24,8 @@ pub use formula::{
 };
 pub use frozen::frozen_panes;
 pub use losses::{Loss, save_losses};
+pub use pdf::write_pdf;
+pub use print::{A4, DEFAULT_SIZE, MAX_PAGES, Page, Rect, Text, TooManyPages, paginate};
 pub use search::{Query, find_all};
 pub use selection::{CellPos, CopyFormat, Selection, copy_text};
 pub use sheet::{CellStyle, HAlign, Sheet, Summary};
