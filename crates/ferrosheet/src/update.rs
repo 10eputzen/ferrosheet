@@ -427,12 +427,10 @@ fn download_into(version: &str, appimage: bool, dir: &Path, pending: &Path) -> R
     // Run it once now, hidden: proves it starts at all, and the virus scanner checks a
     // new exe on its first start, which can take seconds. Done here, the restart later
     // is instant.
-    let mut probe = hidden(&unpacked);
-    if appimage {
-        // Unpacked, so the check does not depend on FUSE.
-        probe.env("APPIMAGE_EXTRACT_AND_RUN", "1");
-    }
-    let out = probe.arg("--version").output().map_err(|e| e.to_string())?;
+    let out = probe(&unpacked, appimage, dir)
+        .arg("--version")
+        .output()
+        .map_err(|e| e.to_string())?;
     let said = String::from_utf8_lossy(&out.stdout);
     if !out.status.success()
         || !(said.trim().is_empty() || said.trim() == format!("ferrosheet {version}"))
@@ -443,6 +441,19 @@ fn download_into(version: &str, appimage: bool, dir: &Path, pending: &Path) -> R
     std::fs::write(note_path(pending, "update-version"), version).map_err(|e| e.to_string())?;
     // Moved in one step, so a half-finished download never looks like an update.
     std::fs::rename(unpacked, pending).map_err(|e| e.to_string())
+}
+
+/// The hidden test start of a downloaded version, before it is installed.
+fn probe(program: &Path, appimage: bool, staging: &Path) -> Command {
+    let mut c = hidden(program);
+    if appimage {
+        // Unpacked, so the check does not depend on FUSE. The runtime unpacks into
+        // TMPDIR; in the shared temp folder another user could plant files there
+        // first, so it unpacks into the private staging folder instead.
+        c.env("APPIMAGE_EXTRACT_AND_RUN", "1")
+            .env("TMPDIR", staging);
+    }
+    c
 }
 
 /// What CI signs: the archive followed by a line naming the release and the asset.
@@ -796,6 +807,21 @@ mod tests {
         let gone = dir.join("moved.AppImage");
         assert_eq!(appimage(&inside, some(&gone), some(&mount)), None);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_appimage_test_start_unpacks_into_the_staging_folder() {
+        let staging = Path::new("/opt/apps/.ferrosheet-update-1");
+        let c = probe(Path::new("x.AppImage"), true, staging);
+        let envs: Vec<_> = c.get_envs().collect();
+        assert!(envs.contains(&("TMPDIR".as_ref(), Some(staging.as_os_str()))));
+        assert!(envs.contains(&("APPIMAGE_EXTRACT_AND_RUN".as_ref(), Some("1".as_ref()))));
+        assert_eq!(
+            probe(Path::new("ferrosheet"), false, staging)
+                .get_envs()
+                .count(),
+            0
+        );
     }
 
     #[test]
