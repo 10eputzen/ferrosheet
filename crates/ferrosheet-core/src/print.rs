@@ -229,7 +229,15 @@ impl Band<'_> {
             // text and fill come from the merge's own top-left cell, even when that one
             // lies outside the printed range
             let (orig, _) = sheet.merged(a.row, a.col).unwrap_or((a, b));
-            let rect = self.rect(a, b);
+            let mut rect = self.rect(a, b);
+            // A merge split by a page break between rows shows its text on each page,
+            // centred in that page's part (across columns it continues instead).
+            let (top, bottom) = (
+                rect.y.max(page.area.y),
+                rect.bottom().min(page.area.bottom()),
+            );
+            rect.y = top;
+            rect.h = bottom - top;
             self.cell_at(&mut page, orig, rect);
         }
         page
@@ -475,6 +483,22 @@ mod tests {
                 .iter()
                 .all(|p| p.texts.iter().all(|t| t.lines[0] != "2"))
         );
+    }
+
+    #[test]
+    fn merge_split_between_rows_shows_its_text_on_each_page() {
+        let s = sheet(2, 1).with_file_styles(
+            Default::default(),
+            vec![(CellPos::new(0, 0), CellPos::new(1, 0))],
+        );
+        let (a, b) = all(&s);
+        let pages = paginate(&s, a, b, &[50.0], &[700.0, 700.0]).unwrap();
+        assert_eq!(pages.len(), 2);
+        for p in &pages {
+            let t = &p.texts[0];
+            assert_eq!(t.lines, ["0"]);
+            assert_eq!((t.rect.y, t.rect.h), (MARGIN_Y, 700.0));
+        }
     }
 
     #[test]

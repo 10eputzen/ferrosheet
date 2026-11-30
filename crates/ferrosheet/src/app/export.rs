@@ -60,6 +60,8 @@ impl App {
     /// current sheet to `path` in the background.
     pub(super) fn export_pdf(&mut self, ctx: &egui::Context, path: PathBuf, print: bool) {
         if self.pdf.is_some() {
+            // Ctrl+P again while the last one is still being written
+            self.status = Some((text::pdf_working().into(), f64::INFINITY));
             return;
         }
         let Some(doc) = &self.doc else { return };
@@ -82,18 +84,23 @@ impl App {
         let (tx, rx) = std::sync::mpsc::channel();
         let repaint = ctx.clone();
         std::thread::spawn(move || {
-            let res = paginate(&sheet, first, last, &widths, &heights)
-                .map_err(|TooManyPages(n)| text::too_many_pages(n, MAX_PAGES))
-                .and_then(|pages| {
-                    write_pdf(&pages, epaint_default_fonts::UBUNTU_LIGHT, &sheet.name)
-                })
-                .and_then(|pdf| save(&path, &pdf, print))
-                .and_then(|path| {
-                    if print {
-                        open_in_viewer(&path)?;
-                    }
-                    Ok(path)
-                });
+            let work = || {
+                paginate(&sheet, first, last, &widths, &heights)
+                    .map_err(|TooManyPages(n)| text::too_many_pages(n, MAX_PAGES))
+                    .and_then(|pages| {
+                        write_pdf(&pages, epaint_default_fonts::UBUNTU_LIGHT, &sheet.name)
+                    })
+                    .and_then(|pdf| save(&path, &pdf, print))
+                    .and_then(|path| {
+                        if print {
+                            open_in_viewer(&path)?;
+                        }
+                        Ok(path)
+                    })
+            };
+            // a panic still ends in an error message, and the repaint below shows it
+            let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
+                .unwrap_or_else(|_| Err(text::pdf_failed().into()));
             let _ = tx.send(res);
             repaint.request_repaint();
         });
@@ -173,18 +180,51 @@ fn open_in_viewer(path: &Path) -> Result<(), String> {
     if cfg!(test) {
         return Ok(());
     }
-    let program = if cfg!(windows) {
-        "explorer"
-    } else if cfg!(target_os = "macos") {
+    open_with_system(path)
+}
+
+/// Windows: the shell's "open" verb, like a double-click. (explorer.exe would split a
+/// file name at commas.)
+#[cfg(windows)]
+fn open_with_system(path: &Path) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    let wide = |s: &std::ffi::OsStr| s.encode_wide().chain([0]).collect::<Vec<u16>>();
+    let verb = wide("open".as_ref());
+    let file = wide(path.as_os_str());
+    // SW_SHOWNORMAL
+    let res = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            verb.as_ptr(),
+            file.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            1,
+        )
+    };
+    // values up to 32 are error codes
+    if res as usize > 32 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error().to_string())
+    }
+}
+
+#[cfg(not(windows))]
+fn open_with_system(path: &Path) -> Result<(), String> {
+    let program = if cfg!(target_os = "macos") {
         "open"
     } else {
         "xdg-open"
     };
-    std::process::Command::new(program)
+    let mut child = std::process::Command::new(program)
         .arg(path)
         .spawn()
-        .map(drop)
-        .map_err(|e| format!("{program}: {e}"))
+        .map_err(|e| format!("{program}: {e}"))?;
+    // reap it, so no finished process lingers until ferrosheet quits
+    std::thread::spawn(move || child.wait());
+    Ok(())
 }
 
 #[cfg(test)]
