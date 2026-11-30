@@ -17,7 +17,10 @@ ironcalc = "0.9.1"
 # Reads IronCalc's internal clipboard (already a dependency of ironcalc).
 serde_json = "1"
 # Looks inside .xlsx files for parts saving would drop.
+# Reads the cell formats of .ods files (already a dependency of calamine).
+quick-xml = "0.42"
 zip = { version = "9", default-features = false, features = ["deflate"] }
+cfb = "0.16.0"
 
 [dev-dependencies]
 rust_xlsxwriter = "0.102"
