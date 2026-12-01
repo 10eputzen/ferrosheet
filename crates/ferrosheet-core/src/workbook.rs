@@ -2,11 +2,13 @@
 
 use std::collections::HashMap;
 use std::fmt;
-use std::fs::File;
-use std::io::BufReader;
+use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
-use calamine::{CellErrorType, Data, ExcelDateTime, Reader, Sheets, open_workbook_auto};
+use calamine::{
+    CellErrorType, Data, ExcelDateTime, Ods, Reader, Sheets, Xls, Xlsb, Xlsx, open_workbook_from_rs,
+};
+use excel_rs_core::{ErrorCode, Format, Limits};
 
 /// Rows in the early preview of a big `.xlsx` sheet (see [`Workbook::load_sheet_with_preview`]).
 pub const PREVIEW_ROWS: u32 = 200;
@@ -20,11 +22,27 @@ use crate::{CellError, CellPos, CellValue, Layout, Locale, Sheet};
 /// File extensions ferrosheet can open.
 pub const EXTENSIONS: &[&str] = &["xls", "xlsx", "xlsm", "xlsb", "ods", "csv", "tsv"];
 
+/// Largest grid allocated up front from the size an xlsx sheet declares (about 100 MB).
+/// A bigger sheet is collected cell by cell, so memory follows the cells it really has.
+const DECLARED_CELLS: usize = 4_000_000;
+
+/// Limits for what a file may make the parser allocate before ferrosheet sees a
+/// cell. Real files stay far below; a crafted one of a few kilobytes can claim
+/// gigabytes, and a failed allocation ends the program instead of showing an error.
+const LIMITS: Limits = Limits {
+    max_bytes: 2 << 30,
+    max_uncompressed_bytes: 4 << 30,
+    max_rows: 1_048_576,
+    max_cells: 25_000_000,
+};
+
 /// Why a file or sheet could not be loaded.
 #[derive(Debug)]
 pub enum LoadError {
     Io(std::io::Error),
     Format(String),
+    /// The file claims more rows, cells or data than ferrosheet opens.
+    TooLarge(String),
     /// The parser gave up on the file (it panicked); the file is most likely damaged.
     Damaged,
 }
@@ -34,12 +52,22 @@ impl fmt::Display for LoadError {
         match self {
             LoadError::Io(e) => write!(f, "could not read the file: {e}"),
             LoadError::Format(e) => write!(f, "not a readable spreadsheet: {e}"),
+            LoadError::TooLarge(e) => write!(f, "the file is too large to open: {e}"),
             LoadError::Damaged => write!(f, "the file is damaged"),
         }
     }
 }
 
 impl std::error::Error for LoadError {}
+
+impl From<excel_rs_core::Error> for LoadError {
+    fn from(e: excel_rs_core::Error) -> Self {
+        match e.code {
+            ErrorCode::TooLarge => LoadError::TooLarge(e.message),
+            _ => LoadError::Format(e.message),
+        }
+    }
+}
 
 impl From<calamine::Error> for LoadError {
     fn from(e: calamine::Error) -> Self {
@@ -62,7 +90,7 @@ pub struct Workbook {
 // One per open file, so boxing the big variant would buy nothing.
 #[allow(clippy::large_enum_variant)]
 enum Inner {
-    Calamine(Sheets<BufReader<File>>),
+    Calamine(Sheets<Cursor<Vec<u8>>>),
     /// Delimited text: one sheet, parsed when it is loaded.
     Text(String, TextFormat),
 }
@@ -92,7 +120,15 @@ impl Workbook {
                 inner: Inner::Text(text, format),
             });
         }
-        let inner = guard(|| Ok(open_workbook_auto(path)?))?;
+        let size = std::fs::metadata(path).map_err(LoadError::Io)?.len();
+        if size > LIMITS.max_bytes as u64 {
+            return Err(LoadError::TooLarge(format!(
+                "more than {} bytes",
+                LIMITS.max_bytes
+            )));
+        }
+        let bytes = std::fs::read(path).map_err(LoadError::Io)?;
+        let inner = guard(|| open_checked(path, bytes))?;
         Ok(Workbook {
             path: path.to_path_buf(),
             sheet_names: inner.sheet_names(),
@@ -125,39 +161,7 @@ impl Workbook {
 
     /// Reads sheet `idx` and converts it into a display-ready [`Sheet`].
     pub fn load_sheet(&mut self, idx: usize) -> Result<Sheet, LoadError> {
-        let name = self.sheet_name(idx)?;
-        let inner = match &mut self.inner {
-            Inner::Calamine(inner) => inner,
-            Inner::Text(text, _) => {
-                let t = crate::csv::parse(text).map_err(LoadError::Format)?;
-                return Ok(Sheet::from_cells(
-                    name,
-                    t.rows,
-                    t.cols,
-                    t.cells,
-                    self.locale,
-                ));
-            }
-        };
-        let range = guard(|| {
-            Ok(inner
-                .worksheet_range_at(idx)
-                .ok_or_else(|| LoadError::Format(format!("sheet {idx} is missing")))??)
-        })?;
-        let Some((r0, c0)) = range.start() else {
-            return Ok(Sheet::empty(name));
-        };
-        let (height, width) = range.get_size();
-        let (rows, cols) = (r0 + height as u32, c0 + width as u32);
-        let mut cells = vec![CellValue::Empty; rows as usize * cols as usize];
-        for (r, c, data) in range.used_cells() {
-            let idx = (r0 as usize + r) * cols as usize + c0 as usize + c;
-            cells[idx] = convert(data);
-        }
-        let (file_styles, merges, layout) = file_look(inner, &self.path, idx, &name, rows, cols);
-        Ok(Sheet::from_cells(name, rows, cols, cells, self.locale)
-            .with_file_styles(file_styles, merges)
-            .with_layout(layout))
+        self.load_sheet_with_preview(idx, |_| {})
     }
 
     /// Like [`load_sheet`](Self::load_sheet), but for big `.xlsx` sheets calls `preview`
@@ -171,71 +175,68 @@ impl Workbook {
         let name = self.sheet_name(idx)?;
         let locale = self.locale;
         let path = &self.path;
-        let Inner::Calamine(Sheets::Xlsx(xlsx)) = &mut self.inner else {
-            return self.load_sheet(idx);
+        let inner = match &mut self.inner {
+            Inner::Calamine(inner) => inner,
+            Inner::Text(text, _) => {
+                let t = crate::csv::parse(text).map_err(LoadError::Format)?;
+                return Ok(Sheet::from_cells(name, t.rows, t.cols, t.cells, locale));
+            }
         };
-        let streamed = guard(|| {
-            let mut reader = xlsx
-                .worksheet_cells_reader(&name)
-                .map_err(|e| LoadError::Format(e.to_string()))?;
-            let end = reader.dimensions().end;
-            let (rows, cols) = (end.0 + 1, end.1 + 1);
-            if rows <= PREVIEW_ROWS || u64::from(rows) * u64::from(cols) > 200_000_000 {
-                return Ok(None); // small sheet or implausible size: the normal path
-            }
-            let mut cells = vec![CellValue::Empty; rows as usize * cols as usize];
-            let mut palette = Palette::new();
-            let record_ids = palette.ids_for(reader.styles());
-            let mut ids: Vec<u16> = Vec::new();
-            let mut preview = Some(preview);
-            while let Some((cell, style)) = reader
-                .next_cell_with_style_id()
-                .map_err(|e| LoadError::Format(e.to_string()))?
-            {
-                let (r, c) = cell.get_position();
-                if r >= rows || c >= cols {
-                    return Ok(None); // the declared size was wrong: the normal path
-                }
-                if r >= PREVIEW_ROWS
-                    && let Some(send) = preview.take()
-                {
-                    let n = (PREVIEW_ROWS * cols) as usize;
-                    let first = cells[..n].to_vec();
-                    let first_styles = FileStyles {
-                        palette: palette.styles().to_vec(),
-                        ids: ids.get(..n).map(<[u16]>::to_vec).unwrap_or_default(),
-                    };
-                    // the column widths sit at the start of the sheet part
-                    let head = guard(|| Ok(styles::xlsx_extras(path, idx, Some(1 << 16))))
-                        .map(|e| e.layout)
-                        .unwrap_or_default();
-                    send(
-                        Sheet::from_cells(name.clone(), PREVIEW_ROWS, cols, first, locale)
-                            .with_file_styles(first_styles, Vec::new())
-                            .with_layout(head),
-                    );
-                }
-                let i = r as usize * cols as usize + c as usize;
-                cells[i] = convert(&Data::from(cell.get_value().clone()));
-                let id = record_ids.get(style).copied().unwrap_or(0);
-                if id != 0 {
-                    if ids.is_empty() {
-                        ids = vec![0; cells.len()];
-                    }
-                    ids[i] = id;
-                }
-            }
-            Ok(Some((rows, cols, cells, palette.finish(ids))))
-        })?;
-        match streamed {
-            Some((rows, cols, cells, file_styles)) => {
-                let extras =
-                    guard(|| Ok(styles::xlsx_extras(&self.path, idx, None))).unwrap_or_default();
-                Ok(Sheet::from_cells(name, rows, cols, cells, locale)
+        match inner {
+            // xlsx and xlsb are read cell by cell: a sheet can name a cell far away,
+            // and calamine's own grid would be allocated before any limit applies.
+            Sheets::Xlsx(xlsx) => {
+                let (sheet, file_styles) =
+                    guard(|| xlsx_cells(xlsx, &name, path, idx, locale, preview))?;
+                let extras = guard(|| Ok(styles::xlsx_extras(path, idx, None))).unwrap_or_default();
+                Ok(sheet
                     .with_file_styles(file_styles, extras.merges)
                     .with_layout(extras.layout))
             }
-            None => self.load_sheet(idx),
+            Sheets::Xlsb(xlsb) => {
+                let grid = guard(|| {
+                    let mut reader = xlsb
+                        .worksheet_cells_reader(&name)
+                        .map_err(|e| LoadError::Format(e.to_string()))?;
+                    let mut grid = Grid::sparse();
+                    while let Some(cell) = reader
+                        .next_cell()
+                        .map_err(|e| LoadError::Format(e.to_string()))?
+                    {
+                        let value = convert(&Data::from(cell.get_value().clone()));
+                        grid.set(cell.get_position(), value, 0)?;
+                    }
+                    Ok(grid)
+                })?;
+                let (rows, cols) = (grid.rows, grid.cols);
+                let (file_styles, merges, layout) = file_look(inner, path, idx, &name, rows, cols);
+                Ok(grid
+                    .into_sheet(name, locale)
+                    .with_file_styles(file_styles, merges)
+                    .with_layout(layout))
+            }
+            // xls and ods: the checks in `open` bounded the grids calamine builds.
+            _ => {
+                let range = guard(|| {
+                    Ok(inner
+                        .worksheet_range_at(idx)
+                        .ok_or_else(|| LoadError::Format(format!("sheet {idx} is missing")))??)
+                })?;
+                let Some((r0, c0)) = range.start() else {
+                    return Ok(Sheet::empty(name));
+                };
+                let (height, width) = range.get_size();
+                let (rows, cols) = (r0 + height as u32, c0 + width as u32);
+                let mut cells = vec![CellValue::Empty; rows as usize * cols as usize];
+                for (r, c, data) in range.used_cells() {
+                    let idx = (r0 as usize + r) * cols as usize + c0 as usize + c;
+                    cells[idx] = convert(data);
+                }
+                let (file_styles, merges, layout) = file_look(inner, path, idx, &name, rows, cols);
+                Ok(Sheet::from_cells(name, rows, cols, cells, locale)
+                    .with_file_styles(file_styles, merges)
+                    .with_layout(layout))
+            }
         }
     }
 
@@ -245,6 +246,61 @@ impl Workbook {
         let Inner::Calamine(inner) = &mut self.inner else {
             return Ok(HashMap::new());
         };
+        let with_equals = |f: String| {
+            if f.starts_with('=') {
+                f
+            } else {
+                format!("={f}")
+            }
+        };
+        // xlsx and xlsb cell by cell, for the same reason as their values.
+        let mut formulas = HashMap::new();
+        let mut add = |cell: calamine::Cell<String>| -> Result<(), LoadError> {
+            if !cell.get_value().is_empty() {
+                if formulas.len() >= LIMITS.max_cells {
+                    return Err(LoadError::TooLarge(format!(
+                        "more than {} formulas",
+                        LIMITS.max_cells
+                    )));
+                }
+                let pos = cell.get_position();
+                formulas.insert(pos, with_equals(cell.get_value().clone()));
+            }
+            Ok(())
+        };
+        match inner {
+            Sheets::Xlsx(xlsx) => {
+                guard(|| {
+                    let mut reader = xlsx
+                        .worksheet_cells_reader(&name)
+                        .map_err(|e| LoadError::Format(e.to_string()))?;
+                    while let Some(cell) = reader
+                        .next_formula()
+                        .map_err(|e| LoadError::Format(e.to_string()))?
+                    {
+                        add(cell)?;
+                    }
+                    Ok(())
+                })?;
+                return Ok(formulas);
+            }
+            Sheets::Xlsb(xlsb) => {
+                guard(|| {
+                    let mut reader = xlsb
+                        .worksheet_cells_reader(&name)
+                        .map_err(|e| LoadError::Format(e.to_string()))?;
+                    while let Some(cell) = reader
+                        .next_formula()
+                        .map_err(|e| LoadError::Format(e.to_string()))?
+                    {
+                        add(cell)?;
+                    }
+                    Ok(())
+                })?;
+                return Ok(formulas);
+            }
+            _ => {}
+        }
         let range = guard(|| Ok(inner.worksheet_formula(&name)?))?;
         let Some((r0, c0)) = range.start() else {
             return Ok(HashMap::new());
@@ -252,14 +308,7 @@ impl Workbook {
         Ok(range
             .used_cells()
             .filter(|(_, _, f)| !f.is_empty())
-            .map(|(r, c, f)| {
-                let f = if f.starts_with('=') {
-                    f.clone()
-                } else {
-                    format!("={f}")
-                };
-                ((r0 + r as u32, c0 + c as u32), f)
-            })
+            .map(|(r, c, f)| ((r0 + r as u32, c0 + c as u32), with_equals(f.clone())))
             .collect())
     }
 
@@ -271,10 +320,257 @@ impl Workbook {
     }
 }
 
+/// The cells of a sheet read one by one, with their style ids. While the cells stay
+/// inside the size the sheet declares they go straight into a grid of that size;
+/// the declared size is only trusted within [`LIMITS`]. A cell outside it switches to
+/// collecting cells and bounding the extent as they come.
+struct Grid {
+    rows: u32,
+    cols: u32,
+    /// Row-major cells and style ids while the declared size holds.
+    dense: Option<(Vec<CellValue>, Vec<u16>)>,
+    sparse: Vec<(u32, u32, CellValue, u16)>,
+    /// Cell records seen, also empty ones, so a sheet repeating a cell stops early.
+    seen: usize,
+}
+
+impl Grid {
+    fn sparse() -> Grid {
+        Grid {
+            rows: 0,
+            cols: 0,
+            dense: None,
+            sparse: Vec::new(),
+            seen: 0,
+        }
+    }
+
+    /// A grid of the declared size, if it is within the limits.
+    fn declared(rows: u32, cols: u32) -> Grid {
+        let fits = rows as usize <= LIMITS.max_rows
+            && (rows as usize).saturating_mul(cols as usize) <= DECLARED_CELLS;
+        let mut grid = Grid::sparse();
+        if fits && rows > 0 && cols > 0 {
+            grid.rows = rows;
+            grid.cols = cols;
+            grid.dense = Some((
+                vec![CellValue::Empty; rows as usize * cols as usize],
+                Vec::new(),
+            ));
+        }
+        grid
+    }
+
+    fn set(&mut self, (r, c): (u32, u32), value: CellValue, style: u16) -> Result<(), LoadError> {
+        self.seen += 1;
+        if self.seen > LIMITS.max_cells {
+            return Err(LoadError::TooLarge(format!(
+                "more than {} cell records",
+                LIMITS.max_cells
+            )));
+        }
+        if let Some((cells, ids)) = &mut self.dense {
+            if r < self.rows && c < self.cols {
+                let i = r as usize * self.cols as usize + c as usize;
+                if style != 0 && ids.is_empty() {
+                    *ids = vec![0; cells.len()];
+                }
+                if !ids.is_empty() {
+                    ids[i] = style;
+                }
+                cells[i] = value;
+                return Ok(());
+            }
+            self.make_sparse();
+        }
+        if value == CellValue::Empty {
+            // A formatted empty cell does not widen the sheet (see `into_cells`), so it
+            // is kept without a size check; the record count bounds how many there are.
+            if style != 0 {
+                self.sparse.push((r, c, value, style));
+            }
+            return Ok(());
+        }
+        let (rows, cols) = (self.rows.max(r + 1), self.cols.max(c + 1));
+        if rows as usize > LIMITS.max_rows {
+            return Err(LoadError::TooLarge(format!(
+                "more than {} rows",
+                LIMITS.max_rows
+            )));
+        }
+        if (rows as usize).saturating_mul(cols as usize) > LIMITS.max_cells {
+            return Err(LoadError::TooLarge(format!(
+                "more than {} cells",
+                LIMITS.max_cells
+            )));
+        }
+        (self.rows, self.cols) = (rows, cols);
+        self.sparse.push((r, c, value, style));
+        Ok(())
+    }
+
+    /// Moves the cells of the dense grid into the list; the extent becomes what is used.
+    fn make_sparse(&mut self) {
+        let Some((cells, ids)) = self.dense.take() else {
+            return;
+        };
+        let cols = self.cols as usize;
+        (self.rows, self.cols) = (0, 0);
+        for (i, value) in cells.into_iter().enumerate() {
+            let style = ids.get(i).copied().unwrap_or(0);
+            if value != CellValue::Empty || style != 0 {
+                let (r, c) = ((i / cols) as u32, (i % cols) as u32);
+                if value != CellValue::Empty {
+                    (self.rows, self.cols) = (self.rows.max(r + 1), self.cols.max(c + 1));
+                }
+                self.sparse.push((r, c, value, style));
+            }
+        }
+    }
+
+    /// The first `rows` rows (fewer if the sheet has fewer), with their style ids.
+    fn head(&self, rows: u32) -> (u32, Vec<CellValue>, Vec<u16>) {
+        let rows = rows.min(self.rows);
+        let n = rows as usize * self.cols as usize;
+        match &self.dense {
+            Some((cells, ids)) => (
+                rows,
+                cells[..n].to_vec(),
+                ids.get(..n).map(<[u16]>::to_vec).unwrap_or_default(),
+            ),
+            None => {
+                let mut cells = vec![CellValue::Empty; n];
+                let mut ids = Vec::new();
+                for (r, c, value, style) in self.sparse.iter().filter(|e| e.0 < rows) {
+                    let i = *r as usize * self.cols as usize + *c as usize;
+                    cells[i] = value.clone();
+                    if *style != 0 {
+                        if ids.is_empty() {
+                            ids = vec![0; n];
+                        }
+                        ids[i] = *style;
+                    }
+                }
+                (rows, cells, ids)
+            }
+        }
+    }
+
+    /// Cells and style ids, row-major. A sheet longer than the preview that kept to its
+    /// declared size keeps that size, formatted empty rows included. Otherwise the
+    /// sheet ends at the last cell with a value (as calamine sizes it), and formats of
+    /// empty cells beyond it are dropped.
+    fn into_cells(mut self) -> (u32, u32, Vec<CellValue>, Vec<u16>) {
+        if self.dense.is_some() && self.rows > PREVIEW_ROWS {
+            let (cells, ids) = self.dense.take().unwrap_or_default();
+            return (self.rows, self.cols, cells, ids);
+        }
+        if let Some((cells, _)) = &self.dense {
+            let cols = self.cols as usize;
+            let (mut rows, mut used_cols) = (0, 0);
+            for (i, _) in cells
+                .iter()
+                .enumerate()
+                .filter(|(_, v)| **v != CellValue::Empty)
+            {
+                rows = rows.max(i / cols + 1);
+                used_cols = used_cols.max(i % cols + 1);
+            }
+            if (rows, used_cols) == (self.rows as usize, cols) {
+                let (cells, ids) = self.dense.take().unwrap_or_default();
+                return (self.rows, self.cols, cells, ids);
+            }
+            self.make_sparse();
+        }
+        let (rows, cols) = self
+            .sparse
+            .iter()
+            .filter(|e| e.2 != CellValue::Empty)
+            .fold((0, 0), |(r, c), e| (r.max(e.0 + 1), c.max(e.1 + 1)));
+        let n = rows as usize * cols as usize;
+        let mut cells = vec![CellValue::Empty; n];
+        let mut ids = Vec::new();
+        for (r, c, value, style) in self.sparse {
+            if r >= rows || c >= cols {
+                continue;
+            }
+            let i = r as usize * cols as usize + c as usize;
+            cells[i] = value;
+            if style != 0 {
+                if ids.is_empty() {
+                    ids = vec![0; n];
+                }
+                ids[i] = style;
+            }
+        }
+        (rows, cols, cells, ids)
+    }
+
+    fn into_sheet(self, name: String, locale: Locale) -> Sheet {
+        let (rows, cols, cells, _) = self.into_cells();
+        if rows == 0 || cols == 0 {
+            return Sheet::empty(name);
+        }
+        Sheet::from_cells(name, rows, cols, cells, locale)
+    }
+}
+
+/// Reads an xlsx sheet cell by cell with its formats. Sends the first [`PREVIEW_ROWS`]
+/// rows to `preview` once they are read, if the sheet is longer.
+fn xlsx_cells(
+    xlsx: &mut calamine::Xlsx<Cursor<Vec<u8>>>,
+    name: &str,
+    path: &Path,
+    idx: usize,
+    locale: Locale,
+    preview: impl FnOnce(Sheet),
+) -> Result<(Sheet, FileStyles), LoadError> {
+    let mut reader = xlsx
+        .worksheet_cells_reader(name)
+        .map_err(|e| LoadError::Format(e.to_string()))?;
+    let end = reader.dimensions().end;
+    let mut grid = Grid::declared(end.0.saturating_add(1), end.1.saturating_add(1));
+    let mut palette = Palette::new();
+    let record_ids = palette.ids_for(reader.styles());
+    let mut preview = (grid.rows > PREVIEW_ROWS).then_some(preview);
+    while let Some((cell, style)) = reader
+        .next_cell_with_style_id()
+        .map_err(|e| LoadError::Format(e.to_string()))?
+    {
+        let (r, c) = cell.get_position();
+        if r >= PREVIEW_ROWS
+            && let Some(send) = preview.take()
+        {
+            let (rows, cells, ids) = grid.head(PREVIEW_ROWS);
+            let first_styles = FileStyles {
+                palette: palette.styles().to_vec(),
+                ids,
+            };
+            // the column widths sit at the start of the sheet part
+            let head = guard(|| Ok(styles::xlsx_extras(path, idx, Some(1 << 16))))
+                .map(|e| e.layout)
+                .unwrap_or_default();
+            send(
+                Sheet::from_cells(name.to_owned(), rows, grid.cols, cells, locale)
+                    .with_file_styles(first_styles, Vec::new())
+                    .with_layout(head),
+            );
+        }
+        let id = record_ids.get(style).copied().unwrap_or(0);
+        grid.set((r, c), convert(&Data::from(cell.get_value().clone())), id)?;
+    }
+    let (rows, cols, cells, ids) = grid.into_cells();
+    if rows == 0 || cols == 0 {
+        return Ok((Sheet::empty(name.to_owned()), FileStyles::default()));
+    }
+    let sheet = Sheet::from_cells(name.to_owned(), rows, cols, cells, locale);
+    Ok((sheet, palette.finish(ids)))
+}
+
 /// The cell formats, merged ranges, column widths and row heights of a sheet. They only
 /// change the look, so a file whose formats cannot be read still opens, just plain.
 fn file_look(
-    inner: &mut Sheets<BufReader<File>>,
+    inner: &mut Sheets<Cursor<Vec<u8>>>,
     path: &Path,
     idx: usize,
     name: &str,
@@ -330,6 +626,48 @@ fn file_look(
         _ => xls_layout.unwrap_or_default(),
     };
     (file_styles, merges, layout)
+}
+
+/// The format calamine reads a file as: by its extension, else by its content.
+fn spreadsheet_format(path: &Path, bytes: &[u8]) -> Result<Format, LoadError> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default();
+    Ok(match ext.to_ascii_lowercase().as_str() {
+        "xls" | "xla" => Format::Xls,
+        "xlsx" | "xlsm" | "xlam" => Format::Xlsx,
+        "xlsb" => Format::Xlsb,
+        "ods" => Format::Ods,
+        _ => match excel_rs_core::detect(bytes)? {
+            Format::Csv => return Err(LoadError::Format("not a spreadsheet file".into())),
+            format => format,
+        },
+    })
+}
+
+/// Opens a workbook from its bytes after the checks against files that would make
+/// the parser allocate gigabytes.
+fn open_checked(path: &Path, bytes: Vec<u8>) -> Result<Sheets<Cursor<Vec<u8>>>, LoadError> {
+    let format = spreadsheet_format(path, &bytes)?;
+    excel_rs_core::check(&bytes, format, &LIMITS)?;
+    let rs = Cursor::new(bytes);
+    let err = |e: calamine::Error| LoadError::from(e);
+    Ok(match format {
+        Format::Xls => {
+            Sheets::Xls(open_workbook_from_rs::<Xls<_>, _>(rs).map_err(|e| err(e.into()))?)
+        }
+        Format::Xlsx => {
+            Sheets::Xlsx(open_workbook_from_rs::<Xlsx<_>, _>(rs).map_err(|e| err(e.into()))?)
+        }
+        Format::Xlsb => {
+            Sheets::Xlsb(open_workbook_from_rs::<Xlsb<_>, _>(rs).map_err(|e| err(e.into()))?)
+        }
+        Format::Ods => {
+            Sheets::Ods(open_workbook_from_rs::<Ods<_>, _>(rs).map_err(|e| err(e.into()))?)
+        }
+        Format::Csv => return Err(LoadError::Format("not a spreadsheet file".into())),
+    })
 }
 
 /// Runs a parser call and turns a panic into an error. Damaged files can make the
