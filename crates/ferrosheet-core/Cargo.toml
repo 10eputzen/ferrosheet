@@ -27,7 +27,7 @@ cfb = "0.16.0"
 # PDF export: pure Rust, embeds a subset of the font.
 krilla = { version = "0.8", default-features = false, features = ["simple-text"] }
 # Text widths for aligning text in cells (already a dependency of krilla).
-skrifa = "0.42"
+skrifa = "0.44"
 
 [dev-dependencies]
 epaint_default_fonts = "0.37"
