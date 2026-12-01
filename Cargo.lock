@@ -1202,6 +1202,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "excel-rs-core"
+version = "0.1.0"
+source = "git+https://github.com/10eputzen/excel-rs?rev=aa1defaea8e47b743dce3c873625dee750331d3c#aa1defaea8e47b743dce3c873625dee750331d3c"
+dependencies = [
+ "calamine",
+ "csv",
+ "encoding_rs",
+ "quick-xml 0.42.0",
+ "serde",
+ "serde_json",
+ "zip",
+]
+
+[[package]]
 name = "fast-float2"
 version = "0.2.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1262,6 +1276,7 @@ dependencies = [
  "chrono",
  "csv",
  "epaint_default_fonts",
+ "excel-rs-core",
  "ironcalc",
  "krilla",
  "quick-xml 0.42.0",

@@ -10,14 +10,7 @@
 use crate::{CellValue, Locale, Sheet};
 
 /// How a text file was encoded, so saving writes it back the same way.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Encoding {
-    Utf8,
-    Utf8Bom,
-    Utf16Le,
-    Utf16Be,
-    Windows1252,
-}
+pub use excel_rs_core::TextEncoding as Encoding;
 
 /// Everything needed to write a text file back as it was read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,12 +21,14 @@ pub struct TextFormat {
 }
 
 impl TextFormat {
-    /// Detects the format of a decoded file.
+    /// Detects the format of a decoded file. A file with a single column is
+    /// written back with `;` if it uses decimal commas, else with `,`.
     pub fn detect(text: &str, encoding: Encoding) -> TextFormat {
-        let delimiter = sniff_delimiter(text);
+        let delimiter = excel_rs_core::detect_delimiter(text);
+        let decimal_comma = decimal_comma(text, delimiter);
         TextFormat {
-            delimiter,
-            decimal_comma: decimal_comma(text, delimiter),
+            delimiter: delimiter.unwrap_or(if decimal_comma { b';' } else { b',' }),
+            decimal_comma,
             encoding,
         }
     }
@@ -46,24 +41,10 @@ pub struct Table {
     pub cells: Vec<CellValue>,
 }
 
-/// Turns the raw file into text and says which encoding it was.
+/// Turns the raw file into text and says which encoding it was: UTF-8 with or
+/// without a byte order mark, UTF-16 (also without one), else Windows-1252.
 pub fn decode(bytes: Vec<u8>) -> (String, Encoding) {
-    if let Some(rest) = bytes.strip_prefix(b"\xEF\xBB\xBF") {
-        return (
-            String::from_utf8_lossy(rest).into_owned(),
-            Encoding::Utf8Bom,
-        );
-    }
-    if let Some(rest) = bytes.strip_prefix(b"\xFF\xFE") {
-        return (utf16(rest, u16::from_le_bytes), Encoding::Utf16Le);
-    }
-    if let Some(rest) = bytes.strip_prefix(b"\xFE\xFF") {
-        return (utf16(rest, u16::from_be_bytes), Encoding::Utf16Be);
-    }
-    match String::from_utf8(bytes) {
-        Ok(s) => (s, Encoding::Utf8),
-        Err(e) => (windows_1252(e.as_bytes()), Encoding::Windows1252),
-    }
+    excel_rs_core::decode_text(&bytes)
 }
 
 /// Writes a sheet as delimited text in `format`. Numbers use the file's decimal
@@ -97,12 +78,16 @@ fn encode(text: &str, encoding: Encoding) -> Vec<u8> {
     match encoding {
         Encoding::Utf8 => text.as_bytes().to_vec(),
         Encoding::Utf8Bom => [b"\xEF\xBB\xBF".as_slice(), text.as_bytes()].concat(),
-        Encoding::Utf16Le => [0xFF, 0xFE]
+        Encoding::Utf16Le { bom } => bom
+            .then_some([0xFF, 0xFE])
             .into_iter()
+            .flatten()
             .chain(text.encode_utf16().flat_map(u16::to_le_bytes))
             .collect(),
-        Encoding::Utf16Be => [0xFE, 0xFF]
+        Encoding::Utf16Be { bom } => bom
+            .then_some([0xFE, 0xFF])
             .into_iter()
+            .flatten()
             .chain(text.encode_utf16().flat_map(u16::to_be_bytes))
             .collect(),
         Encoding::Windows1252 => text.chars().map(to_windows_1252).collect(),
@@ -120,64 +105,19 @@ fn to_windows_1252(ch: char) -> u8 {
     }
 }
 
-fn utf16(bytes: &[u8], word: fn([u8; 2]) -> u16) -> String {
-    let words = bytes.as_chunks::<2>().0.iter().map(|&c| word(c));
-    char::decode_utf16(words)
-        .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
-        .collect()
-}
-
 /// Windows-1252: Latin-1 plus typographic characters in 0x80–0x9F.
 const WINDOWS_1252_HIGH: [char; 32] = [
     '€', '\u{81}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{8D}', 'Ž', '\u{8F}',
     '\u{90}', '‘', '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ', '\u{9D}', 'ž', 'Ÿ',
 ];
 
-fn windows_1252(bytes: &[u8]) -> String {
-    bytes
-        .iter()
-        .map(|&b| match b {
-            0x80..=0x9F => WINDOWS_1252_HIGH[usize::from(b - 0x80)],
-            _ => char::from(b),
-        })
-        .collect()
-}
-
-/// The delimiter that splits the first lines most evenly, `,` if none does.
-fn sniff_delimiter(text: &str) -> u8 {
-    let lines: Vec<&str> = text.lines().filter(|l| !l.is_empty()).take(30).collect();
-    let mut best = (b',', 0u64);
-    for d in *b";,\t|" {
-        let counts: Vec<usize> = lines.iter().map(|l| count_outside_quotes(l, d)).collect();
-        let min = counts.iter().copied().min().unwrap_or(0) as u64;
-        let even = counts.windows(2).all(|w| w[0] == w[1]);
-        // Same count on every line beats more on some; ties go to the earlier candidate.
-        let score = if even { min * 1_000 } else { min };
-        if score > best.1 {
-            best = (d, score);
-        }
-    }
-    best.0
-}
-
-fn count_outside_quotes(line: &str, d: u8) -> usize {
-    let mut quoted = false;
-    line.bytes()
-        .filter(|&b| {
-            if b == b'"' {
-                quoted = !quoted;
-            }
-            !quoted && b == d
-        })
-        .count()
-}
-
 /// Decimal comma or point. `,` as delimiter means point, `;` comma (that is how Excel
-/// writes CSV in Germany); otherwise whichever separates digits more often.
-fn decimal_comma(text: &str, delimiter: u8) -> bool {
+/// writes CSV in Germany); otherwise (also for a single column) whichever separates
+/// digits more often.
+fn decimal_comma(text: &str, delimiter: Option<u8>) -> bool {
     match delimiter {
-        b',' => return false,
-        b';' => return true,
+        Some(b',') => return false,
+        Some(b';') => return true,
         _ => {}
     }
     let sample = &text.as_bytes()[..text.len().min(64 * 1024)];
@@ -196,9 +136,14 @@ fn decimal_comma(text: &str, delimiter: u8) -> bool {
     decimals(b',') > decimals(b'.')
 }
 
+/// The ASCII unit separator, which no real file contains: a file with a single
+/// column is read with it, so no cell is split.
+const SINGLE_COLUMN: u8 = 0x1F;
+
 pub fn parse(text: &str) -> Result<Table, String> {
-    let delimiter = sniff_delimiter(text);
+    let delimiter = excel_rs_core::detect_delimiter(text);
     let comma = decimal_comma(text, delimiter);
+    let delimiter = delimiter.unwrap_or(SINGLE_COLUMN);
     let mut reader = ::csv::ReaderBuilder::new()
         .has_headers(false)
         .flexible(true)
@@ -348,10 +293,38 @@ mod tests {
 
     #[test]
     fn delimiter_detection() {
-        assert_eq!(sniff_delimiter("a;b;c\n1;2,5;3\n"), b';');
-        assert_eq!(sniff_delimiter("a,b,c\n1,2,3\n"), b',');
-        assert_eq!(sniff_delimiter("a\tb\n\"x;y\"\t2\n"), b'\t');
-        assert_eq!(sniff_delimiter("one column\n"), b',');
+        let delimiter = |text| TextFormat::detect(text, Encoding::Utf8).delimiter;
+        assert_eq!(delimiter("a;b;c\n1;2,5;3\n"), b';');
+        assert_eq!(delimiter("a,b,c\n1,2,3\n"), b',');
+        assert_eq!(delimiter("a\tb\n\"x;y\"\t2\n"), b'\t');
+        assert_eq!(delimiter("one column\n"), b',');
+        // a line break in a quoted header cell does not end the header
+        assert_eq!(delimiter("\"Menge\n(Stk)\";Preis\n1;2\n"), b';');
+    }
+
+    #[test]
+    fn single_column_keeps_decimal_commas() {
+        let t = parse("Betrag\n-0,01\n1.234,56\n").unwrap();
+        assert_eq!((t.rows, t.cols), (3, 1));
+        assert_eq!(t.cells[1], CellValue::Number(-0.01));
+        assert_eq!(t.cells[2], CellValue::Number(1234.56));
+        let format = TextFormat::detect("Betrag\n-0,01\n1.234,56\n", Encoding::Utf8);
+        assert_eq!((format.delimiter, format.decimal_comma), (b';', true));
+    }
+
+    #[test]
+    fn utf16_without_byte_order_mark() {
+        let bytes: Vec<u8> = "a;b\r\n1;2\r\n"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        let (text, found) = decode(bytes.clone());
+        assert_eq!(text, "a;b\r\n1;2\r\n");
+        assert_eq!(found, Encoding::Utf16Le { bom: false });
+        let format = TextFormat::detect(&text, found);
+        let t = parse(&text).unwrap();
+        let sheet = Sheet::from_cells("t".into(), t.rows, t.cols, t.cells, Locale::Invariant);
+        assert_eq!(write(&sheet, format).unwrap(), bytes);
     }
 
     #[test]

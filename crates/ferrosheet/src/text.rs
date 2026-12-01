@@ -418,6 +418,7 @@ pub fn load_error(e: &LoadError) -> String {
     match (lang(), e) {
         (Lang::De, LoadError::Io(e)) => format!("Datei konnte nicht gelesen werden: {e}"),
         (Lang::De, LoadError::Format(e)) => format!("Datei ist keine lesbare Tabelle: {e}"),
+        (Lang::De, LoadError::TooLarge(e)) => format!("Datei ist zu groß zum Öffnen: {e}"),
         (Lang::De, LoadError::Damaged) => "Die Datei ist beschädigt.".into(),
         (Lang::En, e) => {
             let s = e.to_string();
