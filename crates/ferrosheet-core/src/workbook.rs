@@ -22,6 +22,10 @@ use crate::{CellError, CellPos, CellValue, Layout, Locale, Sheet};
 /// File extensions ferrosheet can open.
 pub const EXTENSIONS: &[&str] = &["xls", "xlsx", "xlsm", "xlsb", "ods", "csv", "tsv"];
 
+/// Largest grid allocated up front from the size an xlsx sheet declares (about 100 MB).
+/// A bigger sheet is collected cell by cell, so memory follows the cells it really has.
+const DECLARED_CELLS: usize = 4_000_000;
+
 /// Limits for what a file may make the parser allocate before ferrosheet sees a
 /// cell. Real files stay far below; a crafted one of a few kilobytes can claim
 /// gigabytes, and a failed allocation ends the program instead of showing an error.
@@ -29,7 +33,7 @@ const LIMITS: Limits = Limits {
     max_bytes: 2 << 30,
     max_uncompressed_bytes: 4 << 30,
     max_rows: 1_048_576,
-    max_cells: 50_000_000,
+    max_cells: 25_000_000,
 };
 
 /// Why a file or sheet could not be loaded.
@@ -115,6 +119,13 @@ impl Workbook {
                 locale,
                 inner: Inner::Text(text, format),
             });
+        }
+        let size = std::fs::metadata(path).map_err(LoadError::Io)?.len();
+        if size > LIMITS.max_bytes as u64 {
+            return Err(LoadError::TooLarge(format!(
+                "more than {} bytes",
+                LIMITS.max_bytes
+            )));
         }
         let bytes = std::fs::read(path).map_err(LoadError::Io)?;
         let inner = guard(|| open_checked(path, bytes))?;
@@ -337,7 +348,7 @@ impl Grid {
     /// A grid of the declared size, if it is within the limits.
     fn declared(rows: u32, cols: u32) -> Grid {
         let fits = rows as usize <= LIMITS.max_rows
-            && (rows as usize).saturating_mul(cols as usize) <= LIMITS.max_cells;
+            && (rows as usize).saturating_mul(cols as usize) <= DECLARED_CELLS;
         let mut grid = Grid::sparse();
         if fits && rows > 0 && cols > 0 {
             grid.rows = rows;
@@ -352,10 +363,10 @@ impl Grid {
 
     fn set(&mut self, (r, c): (u32, u32), value: CellValue, style: u16) -> Result<(), LoadError> {
         self.seen += 1;
-        if self.seen > LIMITS.max_cells.saturating_mul(2) {
+        if self.seen > LIMITS.max_cells {
             return Err(LoadError::TooLarge(format!(
                 "more than {} cell records",
-                LIMITS.max_cells.saturating_mul(2)
+                LIMITS.max_cells
             )));
         }
         if let Some((cells, ids)) = &mut self.dense {
@@ -372,7 +383,12 @@ impl Grid {
             }
             self.make_sparse();
         }
-        if value == CellValue::Empty && style == 0 {
+        if value == CellValue::Empty {
+            // A formatted empty cell does not widen the sheet (see `into_cells`), so it
+            // is kept without a size check; the record count bounds how many there are.
+            if style != 0 {
+                self.sparse.push((r, c, value, style));
+            }
             return Ok(());
         }
         let (rows, cols) = (self.rows.max(r + 1), self.cols.max(c + 1));
@@ -404,7 +420,9 @@ impl Grid {
             let style = ids.get(i).copied().unwrap_or(0);
             if value != CellValue::Empty || style != 0 {
                 let (r, c) = ((i / cols) as u32, (i % cols) as u32);
-                (self.rows, self.cols) = (self.rows.max(r + 1), self.cols.max(c + 1));
+                if value != CellValue::Empty {
+                    (self.rows, self.cols) = (self.rows.max(r + 1), self.cols.max(c + 1));
+                }
                 self.sparse.push((r, c, value, style));
             }
         }
@@ -438,9 +456,15 @@ impl Grid {
         }
     }
 
-    /// Cells and style ids, row-major, up to the last cell with a value (as calamine
-    /// sizes a sheet); formats of empty cells beyond it are dropped.
+    /// Cells and style ids, row-major. A sheet longer than the preview that kept to its
+    /// declared size keeps that size, formatted empty rows included. Otherwise the
+    /// sheet ends at the last cell with a value (as calamine sizes it), and formats of
+    /// empty cells beyond it are dropped.
     fn into_cells(mut self) -> (u32, u32, Vec<CellValue>, Vec<u16>) {
+        if self.dense.is_some() && self.rows > PREVIEW_ROWS {
+            let (cells, ids) = self.dense.take().unwrap_or_default();
+            return (self.rows, self.cols, cells, ids);
+        }
         if let Some((cells, _)) = &self.dense {
             let cols = self.cols as usize;
             let (mut rows, mut used_cols) = (0, 0);

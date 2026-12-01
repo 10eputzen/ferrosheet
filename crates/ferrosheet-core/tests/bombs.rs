@@ -182,3 +182,34 @@ fn xlsx_far_away_cell() {
     );
     assert_rejected(&bytes, "far.xlsx", true);
 }
+
+/// A formatted empty cell far away is no reason to refuse a file: it does not
+/// widen the sheet.
+#[test]
+fn xlsx_formatted_empty_cell_far_away_opens() {
+    let xml = r#"<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><dimension ref="A1:B2"/><sheetData><row r="1"><c r="A1"><v>1</v></c><c r="B1" s="1"/></row><row r="2"><c r="B2"><v>2</v></c></row><row r="1048576"><c r="XFD1048576" s="1"/></row></sheetData></worksheet>"#;
+    let bytes = with_entry(
+        &fixture("demo.xlsx"),
+        "xl/worksheets/sheet1.xml",
+        xml.as_bytes(),
+    );
+    let path = write_file(&bytes, "formatted.xlsx");
+    let mut wb = Workbook::open(&path, Locale::German).unwrap();
+    let sheet = wb.load_sheet(0).unwrap();
+    assert_eq!((sheet.rows, sheet.cols), (2, 2));
+}
+
+/// A declared size alone does not allocate: the sheet is as big as its cells.
+#[test]
+fn xlsx_huge_declared_size() {
+    let xml = r#"<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><dimension ref="A1:XFD1048576"/><sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData></worksheet>"#;
+    let bytes = with_entry(
+        &fixture("demo.xlsx"),
+        "xl/worksheets/sheet1.xml",
+        xml.as_bytes(),
+    );
+    let path = write_file(&bytes, "declared.xlsx");
+    let mut wb = Workbook::open(&path, Locale::German).unwrap();
+    let sheet = wb.load_sheet(0).unwrap();
+    assert_eq!((sheet.rows, sheet.cols), (1, 1));
+}

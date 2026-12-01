@@ -1204,7 +1204,7 @@ dependencies = [
 [[package]]
 name = "excel-rs-core"
 version = "0.1.0"
-source = "git+https://github.com/10eputzen/excel-rs?rev=aa1defaea8e47b743dce3c873625dee750331d3c#aa1defaea8e47b743dce3c873625dee750331d3c"
+source = "git+https://github.com/10eputzen/excel-rs?rev=9179f336ed28fea6785adeb89f62e55597a46d0d#9179f336ed28fea6785adeb89f62e55597a46d0d"
 dependencies = [
  "calamine",
  "csv",
