@@ -701,6 +701,8 @@ fn convert(data: &Data) -> CellValue {
             CellErrorType::Ref => CellError::Ref,
             CellErrorType::Value => CellError::Value,
             CellErrorType::GettingData => CellError::GettingData,
+            // calamine marks the enum as non-exhaustive; show unknown kinds as #VALUE!.
+            _ => CellError::Value,
         }),
     }
 }
