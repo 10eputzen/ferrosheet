@@ -363,6 +363,23 @@ impl App {
                 cursor: CellPos::new(5, 3),
             };
         }
+        // `FERROSHEET_FILTER=H:WAHR`: AutoFilter on the table at A1, column H showing only
+        // that value.
+        if let Ok(spec) = std::env::var("FERROSHEET_FILTER")
+            && let Some(v) = self.active_view()
+        {
+            let sheet = Arc::clone(&v.sheet);
+            let mut f = AutoFilter::from_selection(&sheet, &Selection::single(CellPos::new(0, 0)));
+            if let Some((col, value)) = spec.split_once(':')
+                && let Some((_, pos, _)) = parse_reference(&format!("{col}1"))
+            {
+                f.set_column(&sheet, pos.col, BTreeSet::from([value.to_owned()]));
+            }
+            v.filter = Some(f);
+            v.sync_filter_hidden();
+            // Keep the selection on visible rows only.
+            v.grid.selection.cursor = CellPos::new(3, 3);
+        }
         if let Ok(q) = std::env::var("FERROSHEET_SEARCH") {
             self.search.open = true;
             self.search.query = q;

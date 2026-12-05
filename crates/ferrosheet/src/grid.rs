@@ -1134,7 +1134,7 @@ pub fn show(
             }
             painter.line_segment([rect.left_bottom(), rect.right_bottom()], pal.header_border);
             let hdr_color = if filtered_rows.is_some_and(|(a, b)| (a..=b).contains(&r)) {
-                visuals.selection.bg_fill
+                visuals.selection.stroke.color
             } else {
                 pal.header_text
             };
