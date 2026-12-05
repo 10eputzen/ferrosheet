@@ -31,4 +31,4 @@ skrifa = "0.42"
 
 [dev-dependencies]
 epaint_default_fonts = "0.37"
-rust_xlsxwriter = "0.102"
+rust_xlsxwriter = "0.104"
