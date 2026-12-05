@@ -2,7 +2,7 @@
 //! loading a big sheet does not format millions of cells nobody looks at.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::OnceLock;
 
 use crate::{CellPos, CellValue, Layout, Locale, Selection};
@@ -246,6 +246,12 @@ impl Sheet {
     /// Sum, average and count of the selected cells; only the used range is visited,
     /// so a whole selected column costs as much as its filled rows.
     pub fn summary(&self, sel: &Selection) -> Summary {
+        self.summary_visible(sel, &BTreeSet::new())
+    }
+
+    /// Like [`summary`](Self::summary), but leaves out the rows in `hidden` (filtered
+    /// rows), as Excel's status bar does.
+    pub fn summary_visible(&self, sel: &Selection, hidden: &BTreeSet<u32>) -> Summary {
         let mut out = Summary::default();
         let (tl, br) = sel.bounds();
         if self.rows == 0 || self.cols == 0 || tl.row >= self.rows || tl.col >= self.cols {
@@ -253,7 +259,7 @@ impl Sheet {
         }
         let (last_row, last_col) = (br.row.min(self.rows - 1), br.col.min(self.cols - 1));
         let cols = self.cols as usize;
-        for r in tl.row..=last_row {
+        for r in (tl.row..=last_row).filter(|r| !hidden.contains(r)) {
             let start = r as usize * cols;
             let row = &self.cells[start + tl.col as usize..=start + last_col as usize];
             for v in row {
@@ -410,6 +416,23 @@ mod tests {
         assert_eq!(s.summary(&text).average(), None);
         let outside = Selection::single(crate::CellPos::new(9, 9));
         assert_eq!(s.summary(&outside), Summary::default());
+    }
+
+    #[test]
+    fn issue_61_summary_leaves_out_hidden_rows() {
+        let s = Sheet::from_cells(
+            "t".into(),
+            3,
+            1,
+            vec![Number(1.0), Number(2.0), Number(4.0)],
+            Locale::Invariant,
+        );
+        let all = Selection {
+            anchor: crate::CellPos::new(0, 0),
+            cursor: crate::CellPos::new(2, 0),
+        };
+        let sum = s.summary_visible(&all, &[1].into());
+        assert_eq!((sum.count, sum.numbers, sum.sum), (2, 2, 5.0));
     }
 
     #[test]
