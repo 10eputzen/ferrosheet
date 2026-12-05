@@ -1,5 +1,7 @@
 //! Rectangular cell selection and the text it puts on the clipboard.
 
+use std::collections::BTreeSet;
+
 use crate::{CellValue, Locale, Sheet};
 
 /// What [`copy_text`] puts on the clipboard.
@@ -78,6 +80,16 @@ impl Selection {
 /// tabs, line breaks or quotes are quoted like Excel does. The selection is cut
 /// to the used range, so a whole selected column copies only its filled rows.
 pub fn copy_text(sheet: &Sheet, sel: &Selection, f: CopyFormat) -> String {
+    copy_text_visible(sheet, sel, f, &BTreeSet::new())
+}
+
+/// Like [`copy_text`], skipping any row index present in `hidden`.
+pub fn copy_text_visible(
+    sheet: &Sheet,
+    sel: &Selection,
+    f: CopyFormat,
+    hidden: &BTreeSet<u32>,
+) -> String {
     let (tl, br) = sel.bounds();
     if sheet.rows == 0 || sheet.cols == 0 {
         return String::new();
@@ -87,12 +99,18 @@ pub fn copy_text(sheet: &Sheet, sel: &Selection, f: CopyFormat) -> String {
     if tl.row > last_row || tl.col > last_col {
         return String::new();
     }
+    let visible_rows: Vec<u32> = (tl.row..=last_row)
+        .filter(|r| !hidden.contains(r))
+        .collect();
+    if visible_rows.is_empty() {
+        return String::new();
+    }
     if f == CopyFormat::Markdown {
-        return markdown(sheet, tl, CellPos::new(last_row, last_col));
+        return markdown(sheet, &visible_rows, tl.col, last_col);
     }
     let mut out = String::new();
-    for r in tl.row..=last_row {
-        if r > tl.row {
+    for (idx, &r) in visible_rows.iter().enumerate() {
+        if idx > 0 {
             out.push_str("\r\n");
         }
         for c in tl.col..=last_col {
@@ -111,30 +129,32 @@ pub fn copy_text(sheet: &Sheet, sel: &Selection, f: CopyFormat) -> String {
     out
 }
 
-/// The cells from `tl` to `br` as a Markdown table: the first row is the header, and
+/// The cells in `rows` × `c0..=c1` as a Markdown table: the first row is the header, and
 /// columns holding only numbers below it are right-aligned.
-fn markdown(sheet: &Sheet, tl: CellPos, br: CellPos) -> String {
+fn markdown(sheet: &Sheet, rows: &[u32], c0: u32, c1: u32) -> String {
     let cell = |r: u32, c: u32| {
         let s = sheet.display(r, c);
         let s = s.trim().replace('|', "\\|");
         s.lines().collect::<Vec<_>>().join("<br>")
     };
     let row = |r: u32| {
-        let cells: Vec<String> = (tl.col..=br.col).map(|c| cell(r, c)).collect();
+        let cells: Vec<String> = (c0..=c1).map(|c| cell(r, c)).collect();
         format!("| {} |", cells.join(" | "))
     };
-    let rule: Vec<&str> = (tl.col..=br.col)
+    let (&first, rest) = rows.split_first().expect("non-empty rows");
+    let rule: Vec<&str> = (c0..=c1)
         .map(|c| {
-            let mut below = (tl.row + 1..=br.row)
-                .map(|r| sheet.value(r, c))
+            let mut below = rest
+                .iter()
+                .map(|&r| sheet.value(r, c))
                 .filter(|v| !matches!(v, CellValue::Empty))
                 .peekable();
             let numeric = below.peek().is_some() && below.all(CellValue::is_numeric);
             if numeric { "---:" } else { "---" }
         })
         .collect();
-    let mut out = vec![row(tl.row), format!("| {} |", rule.join(" | "))];
-    out.extend((tl.row + 1..=br.row).map(row));
+    let mut out = vec![row(first), format!("| {} |", rule.join(" | "))];
+    out.extend(rest.iter().copied().map(row));
     out.join("\n") + "\n"
 }
 
@@ -251,5 +271,32 @@ mod tests {
         assert_eq!(sel, Selection::single(CellPos::new(0, 0)));
         sel.move_cursor(100, 100, false, 10, 10);
         assert_eq!(sel, Selection::single(CellPos::new(9, 9)));
+    }
+
+    #[test]
+    fn copy_text_visible_skips_hidden_rows_in_tsv_and_markdown() {
+        let s = sheet(
+            4,
+            2,
+            vec![
+                Text("Item".into()),
+                Text("Qty".into()),
+                Text("Apples".into()),
+                Number(10.0),
+                Text("Hidden".into()),
+                Number(99.0),
+                Text("Pears".into()),
+                Number(5.0),
+            ],
+        );
+        let hidden = BTreeSet::from([2]);
+        assert_eq!(
+            copy_text_visible(&s, &all(4, 2), CopyFormat::Display, &hidden),
+            "Item\tQty\r\nApples\t10\r\nPears\t5"
+        );
+        assert_eq!(
+            copy_text_visible(&s, &all(4, 2), CopyFormat::Markdown, &hidden),
+            "| Item | Qty |\n| --- | ---: |\n| Apples | 10 |\n| Pears | 5 |\n"
+        );
     }
 }

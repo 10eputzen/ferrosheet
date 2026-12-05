@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 
 use eframe::egui::{self, Key, Modifiers};
-use ferrosheet_core::{CopyFormat, NumberFormat, StyleChange};
+use ferrosheet_core::{CopyFormat, HAlign, NumberFormat, StyleChange};
 
 use super::{App, Cmd};
 use crate::text;
@@ -104,6 +104,7 @@ impl App {
                 cmd,
             })
         };
+        add(file, text::new_file(), "Ctrl+N", Cmd::New);
         add(file, text::open(), "Ctrl+O", Cmd::Open);
         if self.dirty() {
             add(file, text::save(), "Ctrl+S", Cmd::Save);
@@ -164,8 +165,34 @@ impl App {
             add(freeze, text::unfreeze(), "", Cmd::Freeze(Some((0, 0))));
             add(data, text::sort_ascending(), "", Cmd::Sort(false));
             add(data, text::sort_descending(), "", Cmd::Sort(true));
+            add(data, text::sort_dialog(), "", Cmd::SortDialog);
+            add(data, text::filter(), "Ctrl+Shift+L", Cmd::ToggleFilter);
             add(format, text::bold_name(), "Ctrl+B", Cmd::Bold);
             add(format, text::italic_name(), "Ctrl+I", Cmd::Italic);
+            add(
+                format,
+                text::align_left(),
+                "",
+                Cmd::Style(StyleChange::Align(Some(HAlign::Left))),
+            );
+            add(
+                format,
+                text::align_center(),
+                "",
+                Cmd::Style(StyleChange::Align(Some(HAlign::Center))),
+            );
+            add(
+                format,
+                text::align_right(),
+                "",
+                Cmd::Style(StyleChange::Align(Some(HAlign::Right))),
+            );
+            add(
+                format,
+                text::align_auto(),
+                "",
+                Cmd::Style(StyleChange::Align(None)),
+            );
             for f in NumberFormat::ALL {
                 let label = format!("{}: {}", text::number_format(), text::number_format_name(f));
                 add(format, &label, "", Cmd::Style(StyleChange::Number(f)));

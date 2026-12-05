@@ -8,8 +8,8 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use eframe::egui::{self, Color32, ViewportCommand};
 use ferrosheet_core::{
-    CellPos, EditSession, Fill, Lines, NumberFormat, Query, Selection, Sheet, SortRange,
-    StyleChange, ref_text, save_losses, splice, write_csv,
+    CellPos, EditSession, Fill, HAlign, Lines, NumberFormat, Query, Selection, Sheet, SortKey,
+    SortRange, StyleChange, ref_text, save_losses, splice, write_csv,
 };
 
 use super::{App, Doc, SheetView};
@@ -55,11 +55,12 @@ pub(super) enum Op {
         sel: Selection,
         lines: Lines,
     },
-    /// Sorts the rows of `range` by its key column.
+    /// Sorts the rows of `range` by one or more key columns.
     Sort {
         sheet: usize,
         range: SortRange,
-        descending: bool,
+        keys: Vec<SortKey>,
+        case_sensitive: bool,
     },
     /// Names the cells `sel` on `sheet` (workbook-wide).
     DefineName {
@@ -149,6 +150,9 @@ const COLORS: [[u8; 3]; 9] = [
     [112, 48, 160],
 ];
 
+/// Standard font sizes (in points) offered in the format bar and Format menu.
+pub(super) const FONT_SIZES: [u16; 12] = [8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 36];
+
 /// Files saved in place; everything else is saved as a new `.xlsx`. A text file
 /// holds one sheet, so once sheets were added it becomes a workbook.
 fn saves_in_place(doc: &Doc) -> bool {
@@ -184,6 +188,7 @@ fn refresh(v: &mut SheetView, s: &EditSession, idx: usize) {
         sheet.set(u.row, u.col, u.value, u.formatted, u.style);
     }
     v.formulas.extend(s.formulas(idx));
+    v.sync_filter_hidden();
 }
 
 /// Shows sheets whose rows or columns moved anew from the model.
@@ -198,6 +203,7 @@ fn rebuild_moved(doc: &mut Doc) {
             v.summary = None;
             v.formulas = formulas;
             v.formulas_loaded = true;
+            v.sync_filter_hidden();
         }
     }
 }
@@ -264,10 +270,21 @@ fn move_sizes(
     count: u32,
     undo: bool,
 ) {
-    let grid = sheet
+    let view = sheet
         .and_then(|i| doc.sheets.get_mut(i))
-        .and_then(|v| v.as_mut())
-        .map(|v| &mut v.grid);
+        .and_then(|v| v.as_mut());
+    let grid = match view {
+        Some(v) => {
+            // The AutoFilter range moves with its table; `rebuild_moved` hides its rows anew.
+            if let Some(f) = &mut v.filter
+                && !f.shift_lines(lines, insert != undo, at, count)
+            {
+                v.filter = None;
+            }
+            Some(&mut v.grid)
+        }
+        None => None,
+    };
     if insert != undo {
         // Lines come in: new ones, a redone insertion, or deleted ones coming back
         let restore = if undo { doc.removed.pop() } else { None };
@@ -425,16 +442,21 @@ impl App {
                 Op::Sort {
                     sheet,
                     range,
-                    descending,
+                    keys,
+                    case_sensitive,
                 } => s
-                    .sort(sheet, &range.rows(), range.key, descending)
+                    .sort_multi(sheet, &range.rows(), &keys, case_sensitive)
                     .map(|_| {
                         if let Some(Some(v)) = doc.sheets.get_mut(sheet) {
                             v.grid.selection = range.area;
                         }
                         let (tl, br) = range.rows().bounds();
-                        let col = ferrosheet_core::column_name(range.key);
-                        let msg = text::sorted(br.row - tl.row + 1, &col, range.header);
+                        let cols = keys
+                            .iter()
+                            .map(|k| ferrosheet_core::column_name(k.col))
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        let msg = text::sorted(br.row - tl.row + 1, &cols, range.header);
                         self.status = Some((msg, f64::NAN));
                         ctx.request_repaint();
                     }),
@@ -579,13 +601,17 @@ impl App {
 
     pub(super) fn save_as(&mut self, ctx: &egui::Context, then: Option<After>) {
         let Some(doc) = &self.doc else { return };
-        let name = doc.path.with_extension("xlsx");
         let mut dialog = rfd::FileDialog::new().add_filter(text::xlsx_filter(), &["xlsx"]);
-        if let Some(n) = name.file_name() {
-            dialog = dialog.set_file_name(n.to_string_lossy());
-        }
-        if let Some(dir) = doc.path.parent() {
-            dialog = dialog.set_directory(dir);
+        if doc.path.as_os_str().is_empty() {
+            dialog = dialog.set_file_name(format!("{}.xlsx", text::untitled()));
+        } else {
+            let name = doc.path.with_extension("xlsx");
+            if let Some(n) = name.file_name() {
+                dialog = dialog.set_file_name(n.to_string_lossy());
+            }
+            if let Some(dir) = doc.path.parent() {
+                dialog = dialog.set_directory(dir);
+            }
         }
         if let Some(mut path) = dialog.save_file() {
             if !is_xlsx(&path) {
@@ -603,8 +629,16 @@ impl App {
         let file = self
             .doc
             .as_ref()
-            .and_then(|d| d.path.file_name())
-            .map(|n| n.to_string_lossy().into_owned())
+            .map(|d| {
+                if d.path.as_os_str().is_empty() {
+                    text::untitled().to_owned()
+                } else {
+                    d.path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default()
+                }
+            })
             .unwrap_or_default();
         let mut choice = None;
         let resp = egui::Modal::new(egui::Id::unique("lossy_save")).show(ctx, |ui| {
@@ -646,8 +680,16 @@ impl App {
         let file = self
             .doc
             .as_ref()
-            .and_then(|d| d.path.file_name())
-            .map(|n| n.to_string_lossy().into_owned())
+            .map(|d| {
+                if d.path.as_os_str().is_empty() {
+                    text::untitled().to_owned()
+                } else {
+                    d.path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default()
+                }
+            })
             .unwrap_or_default();
         let mut choice = None;
         let resp = egui::Modal::new(egui::Id::unique("unsaved")).show(ctx, |ui| {
@@ -891,7 +933,29 @@ impl App {
         let op = Op::Sort {
             sheet,
             range,
-            descending,
+            keys: vec![SortKey {
+                col: range.key,
+                descending,
+            }],
+            case_sensitive: false,
+        };
+        self.queue(ctx, op);
+    }
+
+    pub(super) fn sort_multi(
+        &mut self,
+        ctx: &egui::Context,
+        range: SortRange,
+        keys: Vec<SortKey>,
+        case_sensitive: bool,
+    ) {
+        let Some(doc) = &self.doc else { return };
+        let sheet = doc.active;
+        let op = Op::Sort {
+            sheet,
+            range,
+            keys,
+            case_sensitive,
         };
         self.queue(ctx, op);
     }
@@ -985,6 +1049,46 @@ impl App {
             {
                 change = Some(StyleChange::Italic(!st.italic));
             }
+            let cur_pt = st.size.map_or(11, |s| (s + 5) / 10);
+            ui.menu_button(format!("{cur_pt}"), |ui| {
+                for pt in FONT_SIZES {
+                    if ui.selectable_label(cur_pt == pt, format!("{pt}")).clicked() {
+                        change = Some(StyleChange::FontSize(pt));
+                        ui.close();
+                    }
+                }
+            })
+            .response
+            .on_hover_text(text::font_size());
+            if font_size_step_button(ui, true, text::font_size_inc()).clicked() {
+                let next = FONT_SIZES
+                    .iter()
+                    .copied()
+                    .find(|&s| s > cur_pt)
+                    .unwrap_or(*FONT_SIZES.last().unwrap());
+                change = Some(StyleChange::FontSize(next));
+            }
+            if font_size_step_button(ui, false, text::font_size_dec()).clicked() {
+                let prev = FONT_SIZES
+                    .iter()
+                    .rev()
+                    .copied()
+                    .find(|&s| s < cur_pt)
+                    .unwrap_or(FONT_SIZES[0]);
+                change = Some(StyleChange::FontSize(prev));
+            }
+            ui.separator();
+            for (align, hint) in [
+                (HAlign::Left, text::align_left()),
+                (HAlign::Center, text::align_center()),
+                (HAlign::Right, text::align_right()),
+            ] {
+                let active = st.align == Some(align);
+                if align_icon_button(ui, align, active, hint).clicked() {
+                    change = Some(StyleChange::Align(if active { None } else { Some(align) }));
+                }
+            }
+            ui.separator();
             if let Some(c) = colour_and_number_menus(ui) {
                 change = Some(c);
             }
@@ -1053,6 +1157,79 @@ fn swatches(ui: &mut egui::Ui) -> Option<Option<[u8; 3]>> {
         }
     });
     picked
+}
+
+/// Excel-style A▲ / A▼ button to step the font size up or down.
+fn font_size_step_button(ui: &mut egui::Ui, increase: bool, hint: &str) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(24.0, 20.0), egui::Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, hint));
+    if ui.is_rect_visible(rect) {
+        let vis = ui.style().interact(&resp);
+        if resp.hovered() || resp.is_pointer_button_down_on() {
+            ui.painter()
+                .rect_filled(rect, vis.corner_radius, vis.bg_fill);
+        }
+        let fg = vis.text_color();
+        let font_px = if increase { 14.0 } else { 11.0 };
+        ui.painter().text(
+            egui::pos2(rect.left() + 8.5, rect.center().y + 1.0),
+            egui::Align2::CENTER_CENTER,
+            "A",
+            egui::FontId::proportional(font_px),
+            fg,
+        );
+        // Small up/down chevron-triangle in the top-right corner, matching Excel's A▲ / A▼.
+        let cx = rect.right() - 5.5;
+        let cy = rect.top() + 6.0;
+        let pts = if increase {
+            vec![
+                egui::pos2(cx, cy - 2.5),
+                egui::pos2(cx - 3.0, cy + 2.0),
+                egui::pos2(cx + 3.0, cy + 2.0),
+            ]
+        } else {
+            vec![
+                egui::pos2(cx - 3.0, cy - 2.0),
+                egui::pos2(cx + 3.0, cy - 2.0),
+                egui::pos2(cx, cy + 2.5),
+            ]
+        };
+        ui.painter()
+            .add(egui::Shape::convex_polygon(pts, fg, egui::Stroke::NONE));
+    }
+    resp.on_hover_text(hint)
+}
+
+/// Excel-style 4-line alignment icon button (left, center, right).
+fn align_icon_button(ui: &mut egui::Ui, align: HAlign, active: bool, hint: &str) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(22.0, 20.0), egui::Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, hint));
+    if ui.is_rect_visible(rect) {
+        let vis = ui.style().interact_selectable(&resp, active);
+        if active || resp.hovered() || resp.is_pointer_button_down_on() {
+            ui.painter()
+                .rect_filled(rect, vis.corner_radius, vis.bg_fill);
+        }
+        let stroke = egui::Stroke::new(1.4, vis.text_color());
+        let left = rect.left() + 4.0;
+        let right = rect.right() - 4.0;
+        let full = right - left;
+        for (i, frac) in [1.0_f32, 0.65, 1.0, 0.65].iter().enumerate() {
+            let y = rect.top() + 5.0 + i as f32 * 3.3;
+            let w = full * frac;
+            let (x0, x1) = match align {
+                HAlign::Left => (left, left + w),
+                HAlign::Center => {
+                    let pad = (full - w) * 0.5;
+                    (left + pad, right - pad)
+                }
+                HAlign::Right => (right - w, right),
+            };
+            ui.painter()
+                .line_segment([egui::pos2(x0, y), egui::pos2(x1, y)], stroke);
+        }
+    }
+    resp.on_hover_text(hint)
 }
 
 /// Writes a text file the way it was read, through a temporary file next to it.

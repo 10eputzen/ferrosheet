@@ -4,13 +4,16 @@
 //! default height and only rows the user resized are kept in a sorted map. Lookups walk
 //! that map, which stays tiny in practice.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub const ROW_H: f32 = 22.0;
 pub const MIN_ROW_H: f32 = 8.0;
 
 pub struct RowHeights {
     custom: BTreeMap<u32, f32>,
+    hidden: BTreeSet<u32>,
+    /// `hidden` as a sorted list, so counting hidden rows above a row is a binary search.
+    hidden_sorted: Vec<u32>,
     /// Height of a row nobody resized; `ROW_H` at 100 % zoom.
     base: f32,
 }
@@ -19,6 +22,8 @@ impl Default for RowHeights {
     fn default() -> Self {
         RowHeights {
             custom: BTreeMap::new(),
+            hidden: BTreeSet::new(),
+            hidden_sorted: Vec::new(),
             base: ROW_H,
         }
     }
@@ -37,7 +42,61 @@ impl RowHeights {
         }
     }
 
+    pub fn is_hidden(&self, r: u32) -> bool {
+        self.hidden.contains(&r)
+    }
+
+    pub fn has_hidden(&self) -> bool {
+        !self.hidden.is_empty()
+    }
+
+    pub fn hidden(&self) -> &BTreeSet<u32> {
+        &self.hidden
+    }
+
+    pub fn set_hidden(&mut self, hidden: BTreeSet<u32>) {
+        self.hidden_sorted = hidden.iter().copied().collect();
+        self.hidden = hidden;
+    }
+
+    /// Moves from `start` by `delta` visible rows (skipping hidden rows), clamped to `0..max_rows`.
+    pub fn step_visible(&self, start: u32, delta: i64, max_rows: u32) -> u32 {
+        let last = max_rows.saturating_sub(1);
+        if self.hidden.is_empty() || delta == 0 {
+            return (i64::from(start) + delta).clamp(0, i64::from(last)) as u32;
+        }
+        let mut r = start.min(last);
+        if delta > 0 {
+            let mut left = delta;
+            while left > 0 && r < last {
+                r += 1;
+                if !self.hidden.contains(&r) {
+                    left -= 1;
+                }
+            }
+            // If we hit `last` on a hidden row, step back to the last visible row.
+            while self.hidden.contains(&r) && r > start {
+                r -= 1;
+            }
+        } else {
+            let mut left = -delta;
+            while left > 0 && r > 0 {
+                r -= 1;
+                if !self.hidden.contains(&r) {
+                    left -= 1;
+                }
+            }
+            while self.hidden.contains(&r) && r < start {
+                r += 1;
+            }
+        }
+        r
+    }
+
     pub fn height(&self, r: u32) -> f32 {
+        if self.hidden.contains(&r) {
+            return 0.0;
+        }
         self.custom.get(&r).copied().unwrap_or(self.base)
     }
 
@@ -73,19 +132,45 @@ impl RowHeights {
         gone.into_iter().map(|(r, h)| (r - at, h)).collect()
     }
 
-    /// Distance from the top of the sheet to the top of row `r`.
+    /// Distance from the top of the sheet to the top of row `r`. A filter can hide most
+    /// of a million rows, so hidden rows are counted by binary search, not walked.
     pub fn top(&self, r: u32) -> f32 {
-        r as f32 * self.base
-            + self
-                .custom
-                .range(..r)
-                .map(|(_, h)| h - self.base)
-                .sum::<f32>()
+        let custom_delta: f32 = self
+            .custom
+            .range(..r)
+            .filter(|(k, _)| !self.hidden.contains(k))
+            .map(|(_, h)| h - self.base)
+            .sum();
+        let hidden_count = self.hidden_sorted.partition_point(|&h| h < r) as f32;
+        r as f32 * self.base + custom_delta - hidden_count * self.base
     }
 
-    /// Row that contains the vertical position `y` (clamped to the first row).
+    /// Row that contains the vertical position `y` (clamped to the first visible row).
     pub fn row_at(&self, y: f32) -> u32 {
         let y = y.max(0.0);
+        if self.hidden_sorted.is_empty() {
+            return self.row_at_shown(y);
+        }
+        // `top` never decreases, and a hidden row shares its top with the next visible
+        // row, so the last row starting at or above `y` is the visible one containing it.
+        let mut hi: u32 = 1;
+        while hi < u32::MAX / 2 && self.top(hi) <= y {
+            hi *= 2;
+        }
+        let (mut lo, mut hi) = (0u32, hi);
+        while lo + 1 < hi {
+            let mid = lo + (hi - lo) / 2;
+            if self.top(mid) <= y {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        lo
+    }
+
+    /// [`Self::row_at`] without hidden rows: walks the few resized rows.
+    fn row_at_shown(&self, y: f32) -> u32 {
         let mut extra = 0.0;
         for (&k, &h) in &self.custom {
             let k_top = k as f32 * self.base + extra;
@@ -159,6 +244,30 @@ mod tests {
     }
 
     #[test]
+    fn hidden_rows_have_zero_height_and_are_skipped_by_row_at() {
+        let mut rh = RowHeights::default();
+        rh.set(1, 50.0);
+        rh.set_hidden(BTreeSet::from([1, 2]));
+        assert_eq!(rh.height(0), ROW_H);
+        assert_eq!(rh.height(1), 0.0);
+        assert_eq!(rh.height(2), 0.0);
+        assert_eq!(rh.height(3), ROW_H);
+        assert_eq!(rh.top(0), 0.0);
+        assert_eq!(rh.top(1), ROW_H);
+        assert_eq!(rh.top(3), ROW_H);
+        assert_eq!(rh.top(4), 2.0 * ROW_H);
+        assert_eq!(rh.row_at(0.0), 0);
+        assert_eq!(rh.row_at(ROW_H), 3);
+        assert_eq!(rh.row_at(ROW_H + 5.0), 3);
+        assert_eq!(rh.step_visible(0, 1, 10), 3);
+        assert_eq!(rh.step_visible(3, -1, 10), 0);
+        assert_eq!(rh.row_at(2.0 * ROW_H), 4);
+        // Unhiding restores custom height
+        rh.set_hidden(BTreeSet::new());
+        assert_eq!(rh.height(1), 50.0);
+    }
+
+    #[test]
     fn default_height_and_minimum() {
         let mut rh = RowHeights::default();
         rh.set(0, 60.0);
@@ -166,5 +275,29 @@ mod tests {
         assert!(rh.custom.is_empty());
         rh.set(1, 1.0);
         assert_eq!(rh.height(1), MIN_ROW_H);
+    }
+
+    /// A filter on a million-row sheet hides most rows; the grid asks for row positions
+    /// for every painted cell, so these lookups must not walk all hidden rows.
+    #[test]
+    fn many_hidden_rows_stay_fast_and_correct() {
+        let mut rh = RowHeights::default();
+        rh.set(10, 50.0);
+        rh.set_hidden((1..1_000_000).filter(|r| r % 2 == 1).collect());
+        // Rows 0, 2, 4, … are visible: row 2k starts at k rows, plus the resized row 10.
+        assert_eq!(rh.top(4), 2.0 * ROW_H);
+        assert_eq!(rh.top(12), 6.0 * ROW_H + (50.0 - ROW_H));
+        assert_eq!(rh.row_at(2.0 * ROW_H + 1.0), 4);
+        assert_eq!(rh.row_at(5.0 * ROW_H + 10.0), 10);
+        let start = std::time::Instant::now();
+        for i in 0..20_000 {
+            let r = rh.row_at(rh.top(999_000 + i % 40));
+            assert!(!rh.is_hidden(r));
+        }
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(5),
+            "{:?}",
+            start.elapsed()
+        );
     }
 }

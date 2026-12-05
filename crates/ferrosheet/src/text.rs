@@ -55,6 +55,13 @@ macro_rules! texts {
 pub const APP: &str = "ferrosheet";
 pub const HOMEPAGE: &str = "https://github.com/10eputzen/ferrosheet";
 
+pub fn filter_shown(shown: usize, total: usize) -> String {
+    match lang() {
+        Lang::De => format!("{shown} von {total} Zeilen angezeigt"),
+        Lang::En => format!("{shown} of {total} rows shown"),
+    }
+}
+
 pub fn version(v: &str) -> String {
     match lang() {
         Lang::De => format!("Version {v}"),
@@ -63,14 +70,18 @@ pub fn version(v: &str) -> String {
 }
 
 texts! {
+    new_file: "Neu", "New";
+    new_button: "Neue Tabelle", "New spreadsheet";
+    untitled: "Unbenannt", "Untitled";
+    default_sheet: "Tabelle1", "Sheet1";
     open: "Öffnen …", "Open …";
-    open_hint: "Excel-Datei hierher ziehen oder mit Strg+O öffnen",
-        "Drop a spreadsheet here or press Ctrl+O";
+    open_hint: "Excel-Datei hierher ziehen, mit Strg+O öffnen oder Strg+N für eine neue Tabelle",
+        "Drop a spreadsheet here, press Ctrl+O to open or Ctrl+N for a new one";
     file_filter: "Tabellen", "Spreadsheets";
     loading: "Lade …", "Loading …";
     load_failed: "Datei konnte nicht geöffnet werden", "Could not open the file";
     ok: "OK", "OK";
-    empty_sheet: "Dieses Blatt ist leer.", "This sheet is empty.";
+    // empty_sheet removed: empty sheets now show the interactive virtual grid.
     search: "Suchen", "Search";
     all_sheets: "Alle Blätter", "All sheets";
     regex: "Regex", "Regex";
@@ -102,6 +113,14 @@ texts! {
     bold_hint: "Fett (Strg+B)", "Bold (Ctrl+B)";
     italic: "K", "I";
     italic_hint: "Kursiv (Strg+I)", "Italic (Ctrl+I)";
+    font_size: "Schriftgröße", "Font size";
+    font_size_inc: "Schriftgrad vergrößern", "Increase font size";
+    font_size_dec: "Schriftgrad verkleinern", "Decrease font size";
+    align: "Ausrichtung", "Alignment";
+    align_left: "Linksbündig", "Align left";
+    align_center: "Zentriert", "Align center";
+    align_right: "Rechtsbündig", "Align right";
+    align_auto: "Automatisch", "Automatic";
     text_color: "Schriftfarbe", "Text colour";
     fill_color: "Füllfarbe", "Fill colour";
     no_color: "Keine", "None";
@@ -131,6 +150,22 @@ texts! {
     menu_data: "Daten", "Data";
     sort_ascending: "Aufsteigend sortieren (A–Z)", "Sort ascending (A–Z)";
     sort_descending: "Absteigend sortieren (Z–A)", "Sort descending (Z–A)";
+    sort_dialog: "Sortieren …", "Sort …";
+    sort_title: "Sortieren", "Sort";
+    sort_has_header: "Daten haben eine Überschriftenzeile", "My data has a header row";
+    sort_case_sensitive: "Groß-/Kleinschreibung beachten", "Case sensitive";
+    sort_by: "Sortieren nach", "Sort by";
+    sort_then_by: "Dann nach", "Then by";
+    sort_add_level: "+ Ebene hinzufügen", "+ Add level";
+    sort_asc_short: "A–Z", "A–Z";
+    sort_desc_short: "Z–A", "Z–A";
+    sort_apply: "Sortieren", "Sort";
+    column_label: "Spalte", "Column";
+    filter: "Filter", "Filter";
+    filter_select_all: "(Alle auswählen)", "(Select all)";
+    filter_empty: "(Leer)", "(Empty)";
+    filter_clear: "Filter löschen", "Clear filter";
+    filter_apply: "Anwenden", "Apply";
     freeze: "Fixieren", "Freeze panes";
     freeze_top_row: "Oberste Zeile fixieren", "Freeze top row";
     freeze_first_col: "Erste Spalte fixieren", "Freeze first column";

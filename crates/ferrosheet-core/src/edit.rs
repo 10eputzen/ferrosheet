@@ -62,6 +62,9 @@ pub enum StyleChange {
     Color(Option<[u8; 3]>),
     Fill(Option<[u8; 3]>),
     Number(NumberFormat),
+    Align(Option<HAlign>),
+    /// Font size in points (e.g. 11, 14, 18).
+    FontSize(u16),
 }
 
 /// Current state of one cell after a change, ready for [`Sheet::set`].
@@ -132,6 +135,15 @@ const LANGUAGE: &str = "en";
 const TIMEZONE: &str = "UTC";
 
 impl EditSession {
+    /// Creates an empty workbook with one blank sheet.
+    pub fn new_empty(sheet_name: &str, locale: Locale) -> Result<EditSession, String> {
+        let mut model = Model::new_empty("Book", locale_id(locale), TIMEZONE, LANGUAGE)?;
+        if sheet_name != "Sheet1" {
+            model.rename_sheet_by_index(0, sheet_name)?;
+        }
+        Ok(EditSession::new(model, locale))
+    }
+
     /// Loads an `.xlsx`/`.xlsm` file with everything IronCalc understands (styles,
     /// names, widths), so saving keeps as much as possible.
     pub fn open_xlsx(path: &Path, locale: Locale) -> Result<EditSession, String> {
@@ -449,6 +461,17 @@ impl EditSession {
             StyleChange::Color(c) => ("font.color", color_param(c)),
             StyleChange::Fill(c) => ("fill.color", color_param(c)),
             StyleChange::Number(f) => ("num_fmt", f.code(self.locale).to_string()),
+            StyleChange::Align(a) => (
+                "alignment.horizontal",
+                match a {
+                    Some(HAlign::Left) => "left",
+                    Some(HAlign::Center) => "center",
+                    Some(HAlign::Right) => "right",
+                    None => "general",
+                }
+                .to_string(),
+            ),
+            StyleChange::FontSize(pt) => ("font.size", pt.max(1).to_string()),
         };
         self.model
             .update_range_style(&area(sheet, sel), path, &value)?;
@@ -1006,9 +1029,14 @@ mod tests {
             .unwrap();
         s.set_style(0, &sel, StyleChange::Number(NumberFormat::Currency))
             .unwrap();
+        s.set_style(0, &sel, StyleChange::Align(Some(HAlign::Center)))
+            .unwrap();
+        s.set_style(0, &sel, StyleChange::FontSize(16)).unwrap();
         let u = find(&s.updates(0), 0, 0).clone();
         assert!(u.style.bold);
         assert_eq!(u.style.fill, Some([255, 200, 0]));
+        assert_eq!(u.style.align, Some(HAlign::Center));
+        assert_eq!(u.style.size, Some(160));
         assert_eq!(u.value, CellValue::Number(1234.5));
         assert_eq!(u.formatted.as_deref(), Some("1.234,50 €"));
         s.set_style(0, &sel, StyleChange::Number(NumberFormat::Date))
