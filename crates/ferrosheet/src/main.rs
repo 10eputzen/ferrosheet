@@ -49,7 +49,11 @@ fn main() -> eframe::Result {
         return Ok(());
     }
     update::clean_up();
-    let path = arg.map(std::path::PathBuf::from);
+    let new_doc = arg.as_deref() == Some(std::ffi::OsStr::new("--new"));
+    let path = (!new_doc)
+        .then_some(arg)
+        .flatten()
+        .map(std::path::PathBuf::from);
     let mut viewport = egui::ViewportBuilder::default()
         .with_title(text::APP)
         .with_inner_size(restore.map_or([1200.0, 800.0], |r| r.size))
@@ -73,6 +77,9 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |cc| {
             let mut app = app::App::new(&cc.egui_ctx, path);
+            if new_doc {
+                app.new_doc(&cc.egui_ctx);
+            }
             if let Some(r) = restore {
                 app.restore_sheet(r.sheet);
             }

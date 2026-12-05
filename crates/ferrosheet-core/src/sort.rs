@@ -5,6 +5,13 @@ use std::cmp::Ordering;
 
 use crate::{CellPos, CellValue, Selection, Sheet};
 
+/// One sort level: column index and direction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SortKey {
+    pub col: u32,
+    pub descending: bool,
+}
+
 /// What a sort covers, as worked out from the selection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SortRange {
@@ -127,13 +134,19 @@ fn kind(v: &CellValue) -> u8 {
     }
 }
 
-fn compare(a: &CellValue, b: &CellValue) -> Ordering {
+fn compare(a: &CellValue, b: &CellValue, case_sensitive: bool) -> Ordering {
     use CellValue::*;
     match (a, b) {
         (Number(x) | DateTime(x) | Duration(x), Number(y) | DateTime(y) | Duration(y)) => {
             x.total_cmp(y)
         }
-        (Text(x), Text(y)) => x.to_lowercase().cmp(&y.to_lowercase()),
+        (Text(x), Text(y)) => {
+            if case_sensitive {
+                x.cmp(y)
+            } else {
+                x.to_lowercase().cmp(&y.to_lowercase())
+            }
+        }
         (Bool(x), Bool(y)) => x.cmp(y),
         _ => kind(a).cmp(&kind(b)),
     }
@@ -142,16 +155,29 @@ fn compare(a: &CellValue, b: &CellValue) -> Ordering {
 /// The order the rows with these key values go in: `order[i]` is the row (index into
 /// `keys`) that ends up at position `i`. Stable; empty keys stay last either way.
 pub fn sort_order(keys: &[CellValue], descending: bool) -> Vec<usize> {
-    let mut order: Vec<usize> = (0..keys.len()).collect();
+    sort_order_multi(&[(keys, descending)], false)
+}
+
+/// Stable multi-key sort order. Each entry in `columns` is `(values_per_row, descending)`.
+/// Empty cells always sort last for each key regardless of direction.
+pub fn sort_order_multi(columns: &[(&[CellValue], bool)], case_sensitive: bool) -> Vec<usize> {
+    let n = columns.first().map_or(0, |(v, _)| v.len());
+    let mut order: Vec<usize> = (0..n).collect();
     order.sort_by(|&i, &j| {
-        let (a, b) = (&keys[i], &keys[j]);
-        match (a, b) {
-            (CellValue::Empty, CellValue::Empty) => Ordering::Equal,
-            (CellValue::Empty, _) => Ordering::Greater,
-            (_, CellValue::Empty) => Ordering::Less,
-            _ if descending => compare(b, a),
-            _ => compare(a, b),
+        for &(vals, descending) in columns {
+            let (a, b) = (&vals[i], &vals[j]);
+            let ord = match (a, b) {
+                (CellValue::Empty, CellValue::Empty) => Ordering::Equal,
+                (CellValue::Empty, _) => Ordering::Greater,
+                (_, CellValue::Empty) => Ordering::Less,
+                _ if descending => compare(b, a, case_sensitive),
+                _ => compare(a, b, case_sensitive),
+            };
+            if ord != Ordering::Equal {
+                return ord;
+            }
         }
+        Ordering::Equal
     });
     order
 }
@@ -174,6 +200,22 @@ mod tests {
         let keys = [t("b"), n(10.0), CellValue::Empty, t("A"), n(2.0), t("a")];
         assert_eq!(sort_order(&keys, false), [4, 1, 3, 5, 0, 2]);
         assert_eq!(sort_order(&keys, true), [0, 3, 5, 1, 4, 2]);
+    }
+
+    #[test]
+    fn multi_key_sort_breaks_ties_and_supports_case_sensitivity() {
+        // City (asc), then Amount (desc)
+        let city = [t("Berlin"), t("Hamburg"), t("Berlin"), t("berlin")];
+        let amount = [n(10.0), n(5.0), n(30.0), n(20.0)];
+        assert_eq!(
+            sort_order_multi(&[(&city, false), (&amount, true)], false),
+            [2, 3, 0, 1]
+        );
+        // Case-sensitive: 'B' < 'H' < 'b'
+        assert_eq!(
+            sort_order_multi(&[(&city, false), (&amount, true)], true),
+            [2, 0, 1, 3]
+        );
     }
 
     fn sheet() -> Sheet {

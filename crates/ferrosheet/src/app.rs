@@ -5,16 +5,16 @@ mod export;
 mod palette;
 mod preferences;
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
 use eframe::egui::{self, Event, Key, Modifiers, ViewportCommand};
 use ferrosheet_core::{
-    CellPos, CellStyle, CellValue, CopyFormat, EXTENSIONS, Lines, Loss, Query, Selection, Sheet,
-    StyleChange, Summary, TextFormat, copy_text, find_all, is_name, parse_reference, ref_text,
-    resolve_name,
+    AutoFilter, CellPos, CellStyle, CellValue, CopyFormat, EXTENSIONS, HAlign, Lines, Loss, Query,
+    Selection, Sheet, SortKey, SortRange, StyleChange, Summary, TextFormat, column_name,
+    copy_text_visible, find_all, is_name, parse_reference, ref_text, resolve_name,
 };
 
 use editing::{After, Copied, Engine, Op};
@@ -36,6 +36,7 @@ const ZOOM_STEPS: [f32; 13] = [
 
 /// Something the user asked for through a menu, a button or the sheet tabs.
 enum Cmd {
+    New,
     Open,
     OpenRecent(PathBuf),
     Save,
@@ -54,6 +55,10 @@ enum Cmd {
     FillRight,
     /// Sort the selection by the cursor's column (`true`: descending).
     Sort(bool),
+    /// Open the multi-column sort dialog.
+    SortDialog,
+    /// Turn AutoFilter on or off for the current sheet.
+    ToggleFilter,
     /// Keep this many (rows, columns) in view while scrolling; `None`: rows above and
     /// columns left of the cursor.
     Freeze(Option<(u32, u32)>),
@@ -97,6 +102,8 @@ struct SheetView {
     grid: GridState,
     /// Status bar figures of the selection they were computed for; cleared when cells change.
     summary: Option<(Selection, Summary)>,
+    /// Active AutoFilter on this sheet, if any.
+    filter: Option<AutoFilter>,
 }
 
 impl SheetView {
@@ -107,7 +114,17 @@ impl SheetView {
             formulas_loaded: false,
             grid: GridState::default(),
             summary: None,
+            filter: None,
         }
+    }
+
+    pub(super) fn sync_filter_hidden(&mut self) {
+        let hidden = self
+            .filter
+            .as_ref()
+            .map(|f| f.hidden_rows(&self.sheet))
+            .unwrap_or_default();
+        self.grid.row_heights.set_hidden(hidden);
     }
 
     /// Sum, average and count of the selection, computed once per selection.
@@ -231,6 +248,23 @@ enum Update {
     Restarting(Receiver<Result<(), String>>),
 }
 
+struct SortDialog {
+    area: Selection,
+    header: bool,
+    case_sensitive: bool,
+    levels: Vec<SortKey>,
+}
+
+struct FilterPopup {
+    col: u32,
+    anchor: egui::Pos2,
+    search: String,
+    selected: BTreeSet<String>,
+    all_values: Vec<(String, usize)>,
+    /// Skip outside-click dismissal on the frame the button itself was clicked.
+    just_opened: bool,
+}
+
 #[derive(Default)]
 pub struct App {
     doc: Option<Doc>,
@@ -276,6 +310,10 @@ pub struct App {
     goto: Option<Selection>,
     /// The command palette, while open.
     palette: Option<palette::Palette>,
+    /// The multi-column sort dialog, while open.
+    sort_dialog: Option<SortDialog>,
+    /// The AutoFilter column dropdown, while open.
+    filter_popup: Option<FilterPopup>,
 }
 
 impl App {
@@ -332,6 +370,58 @@ impl App {
         }
     }
 
+    /// Creates a new empty workbook: in this window from the start screen, or in a new
+    /// window when a document is already open (like Excel).
+    fn request_new(&mut self, ctx: &egui::Context) {
+        if self.doc.is_none() {
+            self.new_doc(ctx);
+            return;
+        }
+        let spawned = std::env::current_exe()
+            .and_then(|exe| std::process::Command::new(exe).arg("--new").spawn());
+        if let Err(e) = spawned {
+            self.error = Some(e.to_string());
+            self.error_title = Some(text::edit_failed());
+        }
+    }
+
+    pub(super) fn new_doc(&mut self, ctx: &egui::Context) {
+        let sheet_name = text::default_sheet().to_owned();
+        let session = match ferrosheet_core::EditSession::new_empty(&sheet_name, text::locale()) {
+            Ok(s) => s,
+            Err(e) => {
+                self.error = Some(e);
+                self.error_title = Some(text::edit_failed());
+                return;
+            }
+        };
+        let names = session.sheet_names();
+        let ids = session.sheet_ids();
+        let mut view = SheetView::new(Arc::new(Sheet::empty(sheet_name)));
+        view.formulas_loaded = true;
+        self.doc = Some(Doc {
+            path: PathBuf::new(),
+            loader: Loader::empty(),
+            names,
+            sheets: vec![Some(view)],
+            source: vec![None],
+            ids,
+            active: 0,
+            text_format: None,
+            engine: Engine::Ready(Box::new(session)),
+            pending: VecDeque::new(),
+            removed: Vec::new(),
+            dirty: false,
+            copied: None,
+            defined: Vec::new(),
+            frozen: Vec::new(),
+        });
+        self.update_title(ctx);
+        self.search.hits.clear();
+        self.search.current = None;
+        self.search.dirty = true;
+    }
+
     /// Opens `path`, asking first when the open file has unsaved changes.
     fn request_open(&mut self, ctx: &egui::Context, path: PathBuf) {
         if self.dirty() {
@@ -379,11 +469,14 @@ impl App {
         let title = match &self.doc {
             None => text::APP.to_owned(),
             Some(d) => {
-                let name = d
-                    .path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default();
+                let name = if d.path.as_os_str().is_empty() {
+                    text::untitled().to_owned()
+                } else {
+                    d.path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default()
+                };
                 let dot = if d.dirty { "• " } else { "" };
                 format!("{dot}{name} – {}", text::APP)
             }
@@ -509,6 +602,7 @@ impl App {
 
     fn run(&mut self, ctx: &egui::Context, cmd: Cmd) {
         match cmd {
+            Cmd::New => self.request_new(ctx),
             Cmd::Open => self.open_dialog(ctx),
             Cmd::OpenRecent(p) => self.request_open(ctx, p),
             Cmd::Save => self.save(ctx, None),
@@ -532,6 +626,8 @@ impl App {
             Cmd::FillDown => self.fill_copy(ctx, Lines::Rows),
             Cmd::FillRight => self.fill_copy(ctx, Lines::Cols),
             Cmd::Sort(descending) => self.sort(ctx, descending),
+            Cmd::SortDialog => self.open_sort_dialog(),
+            Cmd::ToggleFilter => self.toggle_filter(),
             Cmd::Freeze(f) => {
                 if let Some(v) = self.active_view() {
                     let cur = v.grid.selection.cursor;
@@ -610,7 +706,7 @@ impl App {
             return;
         };
         let sel = v.grid.selection;
-        let text = copy_text(&v.sheet, &sel, f);
+        let text = copy_text_visible(&v.sheet, &sel, f, v.grid.row_heights.hidden());
         let n = sel.cell_count();
         doc.copied = Some(Copied {
             sheet,
@@ -957,7 +1053,9 @@ impl App {
         let modal = self.confirm.is_some()
             || self.error.is_some()
             || self.lossy.is_some()
-            || self.palette.is_some();
+            || self.palette.is_some()
+            || self.sort_dialog.is_some()
+            || self.filter_popup.is_some();
         // Alt+= and Ctrl+; may come with the character too; it must not start editing.
         if actions
             .iter()
@@ -990,12 +1088,14 @@ impl App {
                 Key::P if ctrl => self.run(ctx, Cmd::Print),
                 Key::S if ctrl && m.shift => self.save_as(ctx, None),
                 Key::S if ctrl => self.save(ctx, None),
+                Key::N if ctrl && !m.shift => self.request_new(ctx),
                 Key::O if ctrl => self.open_dialog(ctx),
                 Key::F if ctrl => {
                     self.search.open = true;
                     self.search.focus = true;
                 }
                 Key::H if ctrl => self.run(ctx, Cmd::Replace),
+                Key::L if ctrl && m.shift && !cell => self.toggle_filter(),
                 Key::G if ctrl && !cell => self.name_focus = true,
                 Key::F5 if !cell => self.name_focus = true,
                 _ if is_today(key, m) && cell => self.insert_in_editor(ctx, &today_input()),
@@ -1050,7 +1150,7 @@ impl App {
 
     fn navigate(&mut self, key: Key, m: Modifiers) {
         let Some(v) = self.active_view() else { return };
-        let (rows, cols) = (v.sheet.rows.max(1), v.sheet.cols.max(1));
+        let (used_rows, used_cols) = (v.sheet.rows.max(1), v.sheet.cols.max(1));
         let page = v.grid.visible_rows();
         let g = &mut v.grid;
         let big = i64::from(u32::MAX);
@@ -1074,14 +1174,36 @@ impl App {
             Key::A if m.command => {
                 g.selection = Selection {
                     anchor: CellPos::new(0, 0),
-                    cursor: CellPos::new(rows - 1, cols - 1),
+                    cursor: CellPos::new(used_rows - 1, used_cols - 1),
                 };
                 return;
             }
             _ => return,
         };
+        let jump = matches!(key, Key::Home | Key::End)
+            || (m.command
+                && matches!(
+                    key,
+                    Key::ArrowUp | Key::ArrowDown | Key::ArrowLeft | Key::ArrowRight
+                ));
+        let (rows, cols) = if jump {
+            (used_rows, used_cols)
+        } else {
+            (grid::MAX_ROWS, grid::MAX_COLS)
+        };
         let extend = m.shift && !matches!(key, Key::Enter | Key::Tab);
-        g.selection.move_cursor(dr, dc, extend, rows, cols);
+        if !jump && dr != 0 && g.row_heights.has_hidden() {
+            let next_r = g.row_heights.step_visible(g.selection.cursor.row, dr, rows);
+            let next_c =
+                (i64::from(g.selection.cursor.col) + dc).clamp(0, i64::from(cols - 1)) as u32;
+            let next = CellPos::new(next_r, next_c);
+            g.selection.cursor = next;
+            if !extend {
+                g.selection.anchor = next;
+            }
+        } else {
+            g.selection.move_cursor(dr, dc, extend, rows, cols);
+        }
         g.scroll_to = Some(g.selection.cursor);
     }
 
@@ -1098,6 +1220,7 @@ impl App {
         let recent: Vec<PathBuf> = self.recent.existing().cloned().collect();
         egui::MenuBar::new().ui(ui, |ui| {
             ui.menu_button(text::menu_file(), |ui| {
+                item(ui, &mut cmd, text::new_file(), "Ctrl+N", true, Cmd::New);
                 item(ui, &mut cmd, text::open(), "Ctrl+O", true, Cmd::Open);
                 ui.menu_button(text::recent(), |ui| recent_items(ui, &recent, &mut cmd));
                 ui.separator();
@@ -1456,6 +1579,15 @@ impl App {
                                 } else if n > 1 {
                                     ui.label(summary_text(v.summary(), n));
                                 }
+                                if let Some(f) = &v.filter
+                                    && f.is_active()
+                                {
+                                    let (shown, total) = f.visible_count(&v.sheet);
+                                    if v.grid.edit.is_some() || n > 1 {
+                                        ui.separator();
+                                    }
+                                    ui.label(text::filter_shown(shown, total));
+                                }
                             }
                         }
                     }
@@ -1537,6 +1669,368 @@ impl App {
         if delete {
             self.confirm_delete = None;
             self.run(ctx, Cmd::DeleteSheet(i));
+        }
+    }
+
+    fn open_sort_dialog(&mut self) {
+        let Some(v) = self.active_view() else { return };
+        let range = v.sheet.sort_range(&v.grid.selection);
+        self.sort_dialog = Some(SortDialog {
+            area: range.area,
+            header: range.header,
+            case_sensitive: false,
+            levels: vec![SortKey {
+                col: range.key,
+                descending: false,
+            }],
+        });
+    }
+
+    fn sort_modal(&mut self, ctx: &egui::Context) {
+        let Some(mut dlg) = self.sort_dialog.take() else {
+            return;
+        };
+        let (tl, br) = dlg.area.bounds();
+        let headers: Vec<(u32, String)> = {
+            let sheet = self.active_view().map(|v| Arc::clone(&v.sheet));
+            (tl.col..=br.col)
+                .map(|c| {
+                    let letter = column_name(c);
+                    let label = if dlg.header {
+                        let txt = sheet
+                            .as_ref()
+                            .map(|s| s.display(tl.row, c).trim().to_owned())
+                            .unwrap_or_default();
+                        if txt.is_empty() {
+                            format!("{} {letter}", text::column_label())
+                        } else {
+                            format!("{letter} – {txt}")
+                        }
+                    } else {
+                        format!("{} {letter}", text::column_label())
+                    };
+                    (c, label)
+                })
+                .collect()
+        };
+        let col_label = |col: u32| -> String {
+            headers
+                .iter()
+                .find(|(c, _)| *c == col)
+                .map(|(_, l)| l.clone())
+                .unwrap_or_else(|| format!("{} {}", text::column_label(), column_name(col)))
+        };
+
+        let mut apply = false;
+        let mut close = false;
+        let resp = egui::Modal::new(egui::Id::unique("sort_dialog")).show(ctx, |ui| {
+            ui.set_min_width(420.0);
+            ui.heading(text::sort_title());
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut dlg.header, text::sort_has_header());
+                ui.add_space(12.0);
+                ui.checkbox(&mut dlg.case_sensitive, text::sort_case_sensitive());
+            });
+            ui.separator();
+
+            let mut swap: Option<(usize, usize)> = None;
+            let mut remove: Option<usize> = None;
+            let len = dlg.levels.len();
+            for (i, level) in dlg.levels.iter_mut().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.label(if i == 0 {
+                        text::sort_by()
+                    } else {
+                        text::sort_then_by()
+                    });
+                    ui.menu_button(col_label(level.col), |ui| {
+                        for (c, label) in &headers {
+                            if ui.selectable_label(level.col == *c, label).clicked() {
+                                level.col = *c;
+                                ui.close();
+                            }
+                        }
+                    });
+                    let dir_label = if level.descending {
+                        text::sort_desc_short()
+                    } else {
+                        text::sort_asc_short()
+                    };
+                    ui.menu_button(dir_label, |ui| {
+                        if ui
+                            .selectable_label(!level.descending, text::sort_asc_short())
+                            .clicked()
+                        {
+                            level.descending = false;
+                            ui.close();
+                        }
+                        if ui
+                            .selectable_label(level.descending, text::sort_desc_short())
+                            .clicked()
+                        {
+                            level.descending = true;
+                            ui.close();
+                        }
+                    });
+                    if ui.add_enabled(i > 0, egui::Button::new("^")).clicked() {
+                        swap = Some((i - 1, i));
+                    }
+                    if ui
+                        .add_enabled(i + 1 < len, egui::Button::new("v"))
+                        .clicked()
+                    {
+                        swap = Some((i, i + 1));
+                    }
+                    if ui.add_enabled(len > 1, egui::Button::new("×")).clicked() {
+                        remove = Some(i);
+                    }
+                });
+            }
+            if let Some((a, b)) = swap {
+                dlg.levels.swap(a, b);
+            }
+            if let Some(i) = remove {
+                dlg.levels.remove(i);
+            }
+            ui.add_space(4.0);
+            if ui.button(text::sort_add_level()).clicked() {
+                let next_col = (tl.col..=br.col)
+                    .find(|c| !dlg.levels.iter().any(|l| l.col == *c))
+                    .unwrap_or(tl.col);
+                dlg.levels.push(SortKey {
+                    col: next_col,
+                    descending: false,
+                });
+            }
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.button(text::sort_apply()).clicked() {
+                    apply = true;
+                }
+                if ui.button(text::cancel()).clicked() {
+                    close = true;
+                }
+            });
+        });
+
+        if resp.should_close() || close {
+            return;
+        }
+        if apply && !dlg.levels.is_empty() {
+            let range = SortRange {
+                area: dlg.area,
+                header: dlg.header,
+                key: dlg.levels[0].col,
+            };
+            self.sort_multi(ctx, range, dlg.levels, dlg.case_sensitive);
+        } else {
+            self.sort_dialog = Some(dlg);
+        }
+    }
+
+    fn toggle_filter(&mut self) {
+        self.filter_popup = None;
+        let Some(v) = self.active_view() else { return };
+        if v.filter.is_some() {
+            v.filter = None;
+            v.sync_filter_hidden();
+        } else {
+            let f = AutoFilter::from_selection(&v.sheet, &v.grid.selection);
+            v.filter = Some(f);
+            v.sync_filter_hidden();
+        }
+    }
+
+    fn open_filter_popup(&mut self, col: u32, anchor: egui::Pos2) {
+        if self.filter_popup.as_ref().is_some_and(|p| p.col == col) {
+            self.filter_popup = None;
+            return;
+        }
+        let Some(v) = self.active_view() else { return };
+        let Some(f) = &v.filter else { return };
+        let all_values = f.distinct_values(&v.sheet, col);
+        let selected = match f.columns.get(&col) {
+            Some(set) => set.clone(),
+            None => all_values.iter().map(|(s, _)| s.clone()).collect(),
+        };
+        self.filter_popup = Some(FilterPopup {
+            col,
+            anchor,
+            search: String::new(),
+            selected,
+            all_values,
+            just_opened: true,
+        });
+    }
+
+    fn filter_popup_ui(&mut self, ctx: &egui::Context) {
+        let Some(mut popup) = self.filter_popup.take() else {
+            return;
+        };
+        let is_col_filtered = self
+            .active_view()
+            .and_then(|v| v.filter.as_ref())
+            .is_some_and(|f| f.is_col_filtered(popup.col));
+        let filter_area = self
+            .active_view()
+            .and_then(|v| v.filter.as_ref())
+            .map(|f| f.area);
+        let Some(area) = filter_area else { return };
+
+        let mut apply = false;
+        let mut clear = false;
+        let mut close = ctx.input(|i| i.key_pressed(Key::Escape));
+        let mut sort_dir: Option<bool> = None;
+
+        let resp = egui::Area::new(egui::Id::unique("filter_popup"))
+            .fixed_pos(popup.anchor)
+            .constrain(true)
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.set_min_width(220.0);
+                    ui.set_max_width(300.0);
+                    if ui.button(text::sort_ascending()).clicked() {
+                        sort_dir = Some(false);
+                    }
+                    if ui.button(text::sort_descending()).clicked() {
+                        sort_dir = Some(true);
+                    }
+                    ui.separator();
+                    ui.add(
+                        egui::TextEdit::singleline(&mut popup.search)
+                            .hint_text(text::search())
+                            .desired_width(f32::INFINITY),
+                    );
+                    let q = popup.search.to_lowercase();
+                    let matching: Vec<&(String, usize)> = popup
+                        .all_values
+                        .iter()
+                        .filter(|(val, _)| {
+                            if q.is_empty() {
+                                true
+                            } else {
+                                let label = if val.is_empty() {
+                                    text::filter_empty()
+                                } else {
+                                    val.as_str()
+                                };
+                                label.to_lowercase().contains(&q)
+                            }
+                        })
+                        .collect();
+
+                    let mut all_checked = !matching.is_empty()
+                        && matching.iter().all(|(v, _)| popup.selected.contains(v));
+                    if ui
+                        .checkbox(&mut all_checked, text::filter_select_all())
+                        .changed()
+                    {
+                        if all_checked {
+                            for (v, _) in &matching {
+                                popup.selected.insert(v.clone());
+                            }
+                        } else {
+                            for (v, _) in &matching {
+                                popup.selected.remove(v);
+                            }
+                        }
+                    }
+
+                    egui::ScrollArea::vertical()
+                        .max_height(220.0)
+                        .show(ui, |ui| {
+                            for (val, count) in &matching {
+                                let mut checked = popup.selected.contains(val);
+                                let label = if val.is_empty() {
+                                    text::filter_empty()
+                                } else {
+                                    val.as_str()
+                                };
+                                ui.horizontal(|ui| {
+                                    if ui.checkbox(&mut checked, label).changed() {
+                                        if checked {
+                                            popup.selected.insert(val.clone());
+                                        } else {
+                                            popup.selected.remove(val);
+                                        }
+                                    }
+                                    ui.weak(format!("({count})"));
+                                });
+                            }
+                        });
+
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        if ui.button(text::filter_apply()).clicked() {
+                            apply = true;
+                        }
+                        if ui
+                            .add_enabled(is_col_filtered, egui::Button::new(text::filter_clear()))
+                            .clicked()
+                        {
+                            clear = true;
+                        }
+                        if ui.button(text::cancel()).clicked() {
+                            close = true;
+                        }
+                    });
+                });
+            });
+
+        // Close on click outside the popup (ignore the opening click on the first frame).
+        let just_opened = std::mem::take(&mut popup.just_opened);
+        if !just_opened
+            && !apply
+            && !clear
+            && !close
+            && sort_dir.is_none()
+            && ctx.input(|i| i.pointer.primary_pressed())
+            && let Some(pos) = ctx.input(|i| i.pointer.interact_pos())
+            && !resp.response.rect.contains(pos)
+        {
+            close = true;
+        }
+
+        if let Some(descending) = sort_dir {
+            let range = SortRange {
+                area,
+                header: true,
+                key: popup.col,
+            };
+            self.sort_multi(
+                ctx,
+                range,
+                vec![SortKey {
+                    col: popup.col,
+                    descending,
+                }],
+                false,
+            );
+            return;
+        }
+        if clear {
+            if let Some(v) = self.active_view()
+                && let Some(f) = &mut v.filter
+            {
+                f.clear_column(popup.col);
+                v.sync_filter_hidden();
+            }
+            return;
+        }
+        if apply {
+            if let Some(v) = self.active_view() {
+                let sheet = Arc::clone(&v.sheet);
+                if let Some(f) = &mut v.filter {
+                    f.set_column(&sheet, popup.col, popup.selected);
+                }
+                v.sync_filter_hidden();
+            }
+            return;
+        }
+        if !close {
+            self.filter_popup = Some(popup);
         }
     }
 
@@ -1745,9 +2239,17 @@ impl eframe::App for App {
                     ui.add_space(ui.available_height() * 0.25);
                     ui.weak(text::open_hint());
                     ui.add_space(8.0);
-                    if ui.button(text::open_button()).clicked() {
-                        cmd = Some(Cmd::Open);
-                    }
+                    ui.horizontal(|ui| {
+                        let w = 240.0;
+                        let pad = ((ui.available_width() - w) / 2.0).max(0.0);
+                        ui.add_space(pad);
+                        if ui.button(text::new_button()).clicked() {
+                            cmd = Some(Cmd::New);
+                        }
+                        if ui.button(text::open_button()).clicked() {
+                            cmd = Some(Cmd::Open);
+                        }
+                    });
                     let recent: Vec<_> = self.recent.existing().cloned().collect();
                     if !recent.is_empty() {
                         ui.add_space(16.0);
@@ -1769,9 +2271,6 @@ impl eframe::App for App {
                 });
             }
             Some(doc) => match doc.sheets.get_mut(doc.active).and_then(Option::as_mut) {
-                Some(v) if v.sheet.rows == 0 => {
-                    ui.centered_and_justified(|ui| ui.weak(text::empty_sheet()));
-                }
                 Some(v) => {
                     let active = doc.active;
                     let hits: Vec<CellPos> = if self.search.open {
@@ -1790,7 +2289,15 @@ impl eframe::App for App {
                         .map(|i| self.search.hits[i])
                         .filter(|h| h.0 == active)
                         .map(|h| h.1);
-                    grid_out = Some(grid::show(ui, &v.sheet, &mut v.grid, &hits, current, zoom));
+                    grid_out = Some(grid::show(
+                        ui,
+                        &v.sheet,
+                        &mut v.grid,
+                        &hits,
+                        current,
+                        v.filter.as_ref(),
+                        zoom,
+                    ));
                 }
                 None => {
                     ui.centered_and_justified(|ui| {
@@ -1803,6 +2310,9 @@ impl eframe::App for App {
             },
         });
         if let Some(out) = &grid_out {
+            if let Some((col, anchor)) = out.filter_click {
+                self.open_filter_popup(col, anchor);
+            }
             if let Some((src, fill)) = out.fill {
                 self.fill(&ctx, src, fill);
             }
@@ -1824,6 +2334,8 @@ impl eframe::App for App {
         self.delete_sheet_modal(&ctx);
         self.about_modal(&ctx);
         self.settings_modal(&ctx);
+        self.sort_modal(&ctx);
+        self.filter_popup_ui(&ctx);
         if let Some(c) = self.palette_modal(&ctx) {
             self.run(&ctx, c);
         }
@@ -1893,6 +2405,16 @@ fn col_items(ui: &mut egui::Ui, cmd: &mut Option<Cmd>, on: bool) {
 fn data_items(ui: &mut egui::Ui, cmd: &mut Option<Cmd>, on: bool) {
     item(ui, cmd, text::sort_ascending(), "", on, Cmd::Sort(false));
     item(ui, cmd, text::sort_descending(), "", on, Cmd::Sort(true));
+    item(ui, cmd, text::sort_dialog(), "", on, Cmd::SortDialog);
+    ui.separator();
+    item(
+        ui,
+        cmd,
+        text::filter(),
+        "Ctrl+Shift+L",
+        on,
+        Cmd::ToggleFilter,
+    );
 }
 
 fn freeze_items(ui: &mut egui::Ui, cmd: &mut Option<Cmd>, frozen: bool) {
@@ -1926,6 +2448,32 @@ fn format_items(ui: &mut egui::Ui, cmd: &mut Option<Cmd>, st: CellStyle) {
     if ui.add(italic).clicked() {
         *cmd = Some(Cmd::Italic);
     }
+    ui.separator();
+    let cur_pt = st.size.map_or(11, |s| (s + 5) / 10);
+    ui.menu_button(text::font_size(), |ui| {
+        for pt in editing::FONT_SIZES {
+            if ui
+                .selectable_label(cur_pt == pt, format!("{pt} pt"))
+                .clicked()
+            {
+                *cmd = Some(Cmd::Style(StyleChange::FontSize(pt)));
+                ui.close();
+            }
+        }
+    });
+    ui.menu_button(text::align(), |ui| {
+        for (opt, label) in [
+            (Some(HAlign::Left), text::align_left()),
+            (Some(HAlign::Center), text::align_center()),
+            (Some(HAlign::Right), text::align_right()),
+            (None, text::align_auto()),
+        ] {
+            if ui.selectable_label(st.align == opt, label).clicked() {
+                *cmd = Some(Cmd::Style(StyleChange::Align(opt)));
+                ui.close();
+            }
+        }
+    });
     ui.separator();
     if let Some(c) = editing::colour_and_number_menus(ui) {
         *cmd = Some(Cmd::Style(c));
@@ -3401,5 +3949,295 @@ mod tests {
             md.starts_with("| Item | Qty |\n| --- | ---: |\n| Screws M4 | 120 |"),
             "{md}"
         );
+    }
+
+    #[test]
+    fn can_navigate_and_add_new_row_at_bottom() {
+        let mut h = open(demo());
+        let rows = h.state_mut().active_view().unwrap().sheet.rows;
+        // Jump to the last used cell, then press Down to move into a new row below.
+        h.key_press_modifiers(Modifiers::COMMAND, Key::End);
+        h.run();
+        assert_eq!(cursor(&mut h).row, rows - 1);
+
+        h.key_press(Key::ArrowDown);
+        h.run();
+        assert_eq!(cursor(&mut h).row, rows);
+
+        // Typing into that new row grows the sheet.
+        let col = cursor(&mut h).col;
+        h.event(Event::Text("New item".into()));
+        h.run();
+        h.key_press(Key::Enter);
+        settle(&mut h, |app| {
+            app.active_view()
+                .is_some_and(|v| v.sheet.rows > rows && v.sheet.display(rows, col) == "New item")
+        });
+        assert_eq!(cursor(&mut h).row, rows + 1);
+    }
+
+    #[test]
+    fn ctrl_n_creates_new_editable_workbook() {
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(960.0, 600.0))
+            .build_eframe(|cc| App::new(&cc.egui_ctx, None));
+        h.run();
+        assert!(h.state().doc.is_none());
+
+        h.key_press_modifiers(Modifiers::COMMAND, Key::N);
+        h.run();
+        assert!(h.state().doc.is_some());
+        assert!(h.state_mut().active_view().is_some());
+
+        // Type a number into A1, then a formula into A2.
+        h.event(Event::Text("21".into()));
+        h.run();
+        h.key_press(Key::Enter);
+        h.run();
+        h.event(Event::Text("=A1*2".into()));
+        h.run();
+        h.key_press(Key::Enter);
+        settle(&mut h, |app| {
+            app.active_view()
+                .is_some_and(|v| v.sheet.value(1, 0) == &CellValue::Number(42.0))
+        });
+        assert!(h.state().dirty());
+    }
+
+    #[test]
+    fn multi_column_sort_dialog_sorts_by_multiple_keys() {
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(960.0, 600.0))
+            .build_eframe(|cc| App::new(&cc.egui_ctx, None));
+        h.run();
+        h.key_press_modifiers(Modifiers::COMMAND, Key::N);
+        h.run();
+        // Fill a small table with duplicate primary keys in col A and numbers in col B.
+        let ctx = h.ctx.clone();
+        for (r, (city, qty)) in [
+            ("City", "Qty"),
+            ("Berlin", "10"),
+            ("Hamburg", "5"),
+            ("Berlin", "30"),
+        ]
+        .iter()
+        .enumerate()
+        {
+            h.state_mut().queue(
+                &ctx,
+                super::Op::Input {
+                    sheet: 0,
+                    pos: CellPos::new(r as u32, 0),
+                    text: (*city).into(),
+                },
+            );
+            h.state_mut().queue(
+                &ctx,
+                super::Op::Input {
+                    sheet: 0,
+                    pos: CellPos::new(r as u32, 1),
+                    text: (*qty).into(),
+                },
+            );
+        }
+        settle(&mut h, |app| {
+            app.active_view()
+                .is_some_and(|v| v.sheet.value(3, 1) == &CellValue::Number(30.0))
+        });
+
+        // Open the sort dialog via Data -> Sort …
+        h.get_by_label(text::menu_data()).click();
+        h.run();
+        h.get_by_label(text::sort_dialog()).click();
+        h.run();
+        assert!(h.state().sort_dialog.is_some());
+
+        // Add second level (auto-picks col B), set it descending, and click Sort.
+        h.get_by_label(text::sort_add_level()).click();
+        h.run();
+        h.state_mut().sort_dialog.as_mut().unwrap().levels[1].descending = true;
+        h.run();
+        h.get_by_role_and_label(egui::accesskit::Role::Button, text::sort_apply())
+            .click();
+        settle(&mut h, |app| {
+            app.active_view().is_some_and(|v| {
+                v.sheet.display(1, 0) == "Berlin"
+                    && v.sheet.value(1, 1) == &CellValue::Number(30.0)
+                    && v.sheet.display(2, 0) == "Berlin"
+                    && v.sheet.value(2, 1) == &CellValue::Number(10.0)
+                    && v.sheet.display(3, 0) == "Hamburg"
+            })
+        });
+        assert!(h.state().sort_dialog.is_none());
+    }
+
+    #[test]
+    fn autofilter_hides_rows_and_copies_visible_only() {
+        let mut h = open(demo());
+        // Turn AutoFilter on via Ctrl+Shift+L
+        h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::L);
+        h.run();
+        assert!(h.state_mut().active_view().unwrap().filter.is_some());
+
+        // Clicking the header dropdown button must open the popup and keep it open.
+        let btn = h
+            .state_mut()
+            .active_view()
+            .unwrap()
+            .grid
+            .filter_button_center(0, 0);
+        h.event(Event::PointerMoved(btn));
+        for pressed in [true, false] {
+            h.event(Event::PointerButton {
+                pos: btn,
+                button: eframe::egui::PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            });
+            h.step();
+        }
+        assert!(
+            h.state().filter_popup.is_some(),
+            "clicking the filter button must keep the popup open"
+        );
+
+        // Uncheck everything except "Screws M4" and click Apply.
+        h.state_mut().filter_popup.as_mut().unwrap().selected =
+            std::collections::BTreeSet::from(["Screws M4".to_owned()]);
+        h.run();
+        h.get_by_label(text::filter_apply()).click();
+        h.run();
+        assert!(h.state().filter_popup.is_none());
+
+        let (shown, total) = {
+            let v = h.state_mut().active_view().unwrap();
+            assert!(v.grid.row_heights.has_hidden());
+            assert!(!v.grid.row_heights.is_hidden(0));
+            assert!(!v.grid.row_heights.is_hidden(1));
+            assert!(v.grid.row_heights.is_hidden(2));
+            v.filter.as_ref().unwrap().visible_count(&v.sheet)
+        };
+        assert_eq!(shown, 1);
+        assert!(total > 1);
+
+        // Copy A1:B5 should only include visible rows (header + Screws M4).
+        h.state_mut().active_view().unwrap().grid.selection = Selection {
+            anchor: CellPos::new(0, 0),
+            cursor: CellPos::new(4, 1),
+        };
+        h.event(Event::Copy);
+        h.step();
+        assert_eq!(copied(&h).as_deref(), Some("Item\tQty\r\nScrews M4\t120"));
+
+        // Turning AutoFilter off unhides all rows.
+        h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::L);
+        h.run();
+        let v = h.state_mut().active_view().unwrap();
+        assert!(v.filter.is_none());
+        assert!(!v.grid.row_heights.has_hidden());
+    }
+
+    #[test]
+    fn autofilter_popup_checkboxes_keyboard_skip_clear_and_outside_click() {
+        let mut h = open(demo());
+        h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::L);
+        h.run();
+
+        let btn = h
+            .state_mut()
+            .active_view()
+            .unwrap()
+            .grid
+            .filter_button_center(0, 0);
+        let click = |h: &mut Harness<'_, App>, pos: egui::Pos2| {
+            h.event(Event::PointerMoved(pos));
+            for pressed in [true, false] {
+                h.event(Event::PointerButton {
+                    pos,
+                    button: eframe::egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                });
+                h.step();
+            }
+        };
+
+        // Open popup by clicking the header filter button.
+        click(&mut h, btn);
+        assert!(h.state().filter_popup.is_some());
+
+        // Use real checkboxes inside the popup: uncheck "(Select all)", then check "Screws M4".
+        h.get_by_label(text::filter_select_all()).click();
+        h.run();
+        h.get_by_label("Screws M4").click();
+        h.run();
+        h.get_by_label(text::filter_apply()).click();
+        h.run();
+        assert!(h.state().filter_popup.is_none());
+        assert!(
+            h.state_mut()
+                .active_view()
+                .unwrap()
+                .grid
+                .row_heights
+                .is_hidden(2)
+        );
+
+        // Keyboard navigation from row 0 skips hidden rows (row 1 is visible, rows 2..=4 hidden).
+        h.state_mut().active_view().unwrap().grid.selection = Selection::single(CellPos::new(0, 0));
+        h.key_press(Key::ArrowDown);
+        h.run();
+        assert_eq!(cursor(&mut h).row, 1);
+        h.key_press(Key::ArrowDown);
+        h.run();
+        assert!(cursor(&mut h).row > 2, "must skip hidden row 2");
+
+        // Re-open popup and click "Clear filter" to restore all rows.
+        click(&mut h, btn);
+        assert!(h.state().filter_popup.is_some());
+        h.get_by_label(text::filter_clear()).click();
+        h.run();
+        assert!(
+            !h.state_mut()
+                .active_view()
+                .unwrap()
+                .grid
+                .row_heights
+                .has_hidden()
+        );
+
+        // Re-open popup and click outside it to dismiss.
+        click(&mut h, btn);
+        assert!(h.state().filter_popup.is_some());
+        click(&mut h, egui::pos2(900.0, 500.0));
+        assert!(h.state().filter_popup.is_none());
+    }
+
+    #[test]
+    fn toolbar_font_size_and_alignment_icons_update_cell_style() {
+        let mut h = open(demo());
+        // Increase font size from default 11 pt -> 12 pt, then decrease back to 11 pt (None).
+        h.get_by_label(text::font_size_inc()).click();
+        settle(&mut h, |app| {
+            app.active_view()
+                .is_some_and(|v| v.sheet.style(0, 0).size == Some(120))
+        });
+        h.get_by_label(text::font_size_dec()).click();
+        settle(&mut h, |app| {
+            app.active_view()
+                .is_some_and(|v| v.sheet.style(0, 0).size.is_none())
+        });
+
+        // Click align-center icon -> Center, click again -> back to Automatic (None).
+        h.get_by_label(text::align_center()).click();
+        settle(&mut h, |app| {
+            app.active_view()
+                .is_some_and(|v| v.sheet.style(0, 0).align == Some(ferrosheet_core::HAlign::Center))
+        });
+        h.get_by_label(text::align_center()).click();
+        settle(&mut h, |app| {
+            app.active_view()
+                .is_some_and(|v| v.sheet.style(0, 0).align.is_none())
+        });
     }
 }

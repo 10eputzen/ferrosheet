@@ -42,6 +42,13 @@ pub struct Loader {
 }
 
 impl Loader {
+    /// A loader for a brand-new workbook with no backing file yet.
+    pub fn empty() -> Loader {
+        let (requests, _) = channel();
+        let (_, messages) = channel();
+        Loader { requests, messages }
+    }
+
     /// Opens `path`, loads the first sheet and then waits for sheet requests.
     pub fn open(path: PathBuf, ctx: egui::Context) -> Loader {
         let (requests, req_rx) = channel::<usize>();

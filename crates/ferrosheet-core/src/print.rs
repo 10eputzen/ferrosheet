@@ -245,6 +245,9 @@ impl Band<'_> {
 
     /// Fill, frame and text of the cell `at`, drawn over `rect`.
     fn cell_at(&self, page: &mut Page, at: CellPos, rect: Rect) {
+        if rect.h <= 0.0 || rect.w <= 0.0 {
+            return;
+        }
         let sheet = self.sheet;
         let style = sheet.style(at.row, at.col);
         if let Some(fill) = style.fill {
@@ -542,5 +545,19 @@ mod tests {
         let (a, b) = all(&s);
         let pages = paginate(&s, a, b, &[f32::NAN], &[-5.0, f32::INFINITY]).unwrap();
         assert!(!pages.is_empty());
+    }
+
+    #[test]
+    fn zero_height_hidden_rows_are_omitted_from_pages() {
+        let s = sheet(3, 1);
+        let (a, b) = all(&s);
+        let pages = paginate(&s, a, b, &[60.0], &[15.0, 0.0, 15.0]).unwrap();
+        assert_eq!(pages.len(), 1);
+        let p = &pages[0];
+        let lines: Vec<_> = p.texts.iter().map(|t| t.lines[0].as_str()).collect();
+        // Row 1 ("1") has height 0 and must not be rendered; row 2 sits right below row 0.
+        assert_eq!(lines, ["0", "2"]);
+        assert_eq!(p.frames.len(), 2);
+        assert_eq!(p.frames[1].y, p.frames[0].y + 15.0);
     }
 }

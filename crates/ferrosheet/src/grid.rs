@@ -6,14 +6,22 @@ use eframe::egui::{
     Stroke, UiBuilder, Vec2, pos2, vec2,
 };
 use ferrosheet_core::{
-    CellPos, CellStyle, CellValue, Fill, HAlign, Lines, Selection, Sheet, column_name, find_refs,
-    ref_slot, ref_text, splice,
+    AutoFilter, CellPos, CellStyle, CellValue, Fill, HAlign, Lines, Selection, Sheet, column_name,
+    find_refs, ref_slot, ref_text, splice,
 };
 
 use crate::rows::{ROW_H, RowHeights};
 
 pub const MIN_ZOOM: f32 = 0.5;
 pub const MAX_ZOOM: f32 = 3.0;
+/// Excel / IronCalc sheet limits.
+pub const MAX_ROWS: u32 = 1_048_576;
+pub const MAX_COLS: u32 = 16_384;
+
+/// Empty rows and columns kept beyond the used range so the user can always scroll
+/// past the end of a table and type a new row or column.
+const EXTRA_ROWS: u32 = 50;
+const EXTRA_COLS: u32 = 10;
 
 const HEADER_H: f32 = 22.0;
 const FONT_SIZE: f32 = 13.0;
@@ -230,6 +238,8 @@ pub struct GridOut {
     pub row_hdr: Option<Response>,
     /// The fill handle was let go: continue the selection (the source) as far as this.
     pub fill: Option<(Selection, Fill)>,
+    /// The AutoFilter dropdown button on `(col)` was clicked; popup opens at `Pos2`.
+    pub filter_click: Option<(u32, Pos2)>,
 }
 
 /// Header edge being dragged.
@@ -247,6 +257,16 @@ impl GridState {
         let w = self.col_widths[cell.col as usize];
         let rh = &self.row_heights;
         self.origin + vec2(x + w / 2.0, rh.top(cell.row) + rh.height(cell.row) / 2.0)
+    }
+
+    /// Centre of the AutoFilter dropdown button in cell `(row, col)` (for UI tests).
+    #[cfg(test)]
+    pub fn filter_button_center(&self, row: u32, col: u32) -> Pos2 {
+        let x: f32 = self.col_widths[..col as usize].iter().sum();
+        let w = self.col_widths[col as usize];
+        let rh = &self.row_heights;
+        let rect = Rect::from_min_size(self.origin + vec2(x, rh.top(row)), vec2(w, rh.height(row)));
+        filter_btn_rect(rect, if self.zoom > 0.0 { self.zoom } else { 1.0 }).center()
     }
 
     /// The fill handle on screen (bottom-right corner of the selection), as of the last
@@ -422,6 +442,7 @@ pub fn show(
     st: &mut GridState,
     hits: &[CellPos],
     current_hit: Option<CellPos>,
+    filter: Option<&AutoFilter>,
     zoom: f32,
 ) -> GridOut {
     let mut grid_out = GridOut::default();
@@ -429,20 +450,35 @@ pub fn show(
     let header_h = HEADER_H * zoom;
     let default_w = DEFAULT_W * zoom;
     let full = ui.available_rect_before_wrap();
-    let row_hdr_w = (digits(sheet.rows.max(1000)) as f32 * 8.0 * zoom + 2.0 * PAD).max(40.0);
+    let (_, sel_end) = st.selection.bounds();
+    let row_hdr_w = (digits(
+        sheet
+            .rows
+            .saturating_add(EXTRA_ROWS)
+            .max(sel_end.row.saturating_add(EXTRA_ROWS))
+            .max(1000),
+    ) as f32
+        * 8.0
+        * zoom
+        + 2.0 * PAD)
+        .max(40.0);
     let body = Rect::from_min_max(full.min + vec2(row_hdr_w, header_h), full.max);
 
     // Virtual grid fills the window even for small sheets, like a real spreadsheet,
-    // and reaches as far as the selection (Go to may select beyond the used range).
-    let (_, sel_end) = st.selection.bounds();
+    // and keeps empty buffer rows/columns past the used range and selection so new
+    // rows can always be added at the bottom or right.
     let rows = sheet
         .rows
+        .saturating_add(EXTRA_ROWS)
         .max((body.height() / st.row_heights.base()) as u32 + 1)
-        .max(sel_end.row.saturating_add(1));
+        .max(sel_end.row.saturating_add(EXTRA_ROWS))
+        .min(MAX_ROWS);
     let cols = sheet
         .cols
+        .saturating_add(EXTRA_COLS)
         .max((body.width() / default_w) as u32 + 1)
-        .max(sel_end.col.saturating_add(1));
+        .max(sel_end.col.saturating_add(EXTRA_COLS))
+        .min(MAX_COLS);
     if st.col_widths.len() < cols as usize {
         st.col_widths.resize(cols as usize, default_w);
     }
@@ -589,6 +625,9 @@ pub fn show(
 
                     // fill colours from the file or set by the user
                     for r in ra..rb.min(sheet.rows) {
+                        if rh.is_hidden(r) {
+                            continue;
+                        }
                         for c in ca..cb.min(sheet.cols) {
                             if in_merge(r, c) {
                                 continue;
@@ -603,7 +642,7 @@ pub fn show(
                     // search hits (sorted row-major, so the visible ones are contiguous)
                     let first = hits.partition_point(|p| p.row < ra);
                     for p in hits[first..].iter().take_while(|p| p.row < rb) {
-                        if p.col >= ca && p.col < cb {
+                        if !rh.is_hidden(p.row) && p.col >= ca && p.col < cb {
                             let fill = if Some(*p) == current_hit {
                                 current_fill
                             } else {
@@ -631,6 +670,9 @@ pub fn show(
                         painter.line_segment([pos2(x, top), pos2(x, bottom)], pal.col_line);
                     }
                     for r in ra..=rb {
+                        if r < rb && rh.is_hidden(r) {
+                            continue;
+                        }
                         let y = top + rh.top(r) - rh.top(ra) - 0.5;
                         painter.line_segment([pos2(left, y), pos2(right, y)], pal.row_line);
                     }
@@ -708,6 +750,9 @@ pub fn show(
                         cell_text(&clipped, pos2(x, y), anchor, line_text, &font, color, style);
                     };
                     for r in ra..rb.min(sheet.rows) {
+                        if rh.is_hidden(r) {
+                            continue;
+                        }
                         for c in ca..cb.min(sheet.cols) {
                             if !in_merge(r, c) {
                                 draw_text(r, c, cell_rect(r, c));
@@ -716,7 +761,51 @@ pub fn show(
                     }
                     for (a, b) in &merges {
                         let rect = cell_rect(a.row, a.col).union(cell_rect(b.row, b.col));
-                        draw_text(a.row, a.col, rect);
+                        if rect.height() > 0.0 {
+                            draw_text(a.row, a.col, rect);
+                        }
+                    }
+
+                    // AutoFilter dropdown buttons in the header row
+                    if let Some(f) = filter {
+                        let hr = f.header_row();
+                        if hr >= ra && hr < rb && !rh.is_hidden(hr) {
+                            let (fc0, fc1) = f.col_range();
+                            for c in ca.max(fc0)..cb.min(fc1 + 1) {
+                                let rect = cell_rect(hr, c);
+                                let btn = filter_btn_rect(rect, zoom);
+                                let active = f.is_col_filtered(c);
+                                let bg = if active {
+                                    visuals.selection.bg_fill
+                                } else {
+                                    pal.header_bg
+                                };
+                                let fg = if active {
+                                    Color32::WHITE
+                                } else {
+                                    pal.header_text
+                                };
+                                painter.rect_filled(btn, 2.0, bg);
+                                painter.rect_stroke(
+                                    btn,
+                                    2.0,
+                                    pal.header_border,
+                                    egui::StrokeKind::Inside,
+                                );
+                                let c_pt = btn.center();
+                                let hw = btn.width() * 0.25;
+                                let hh = btn.height() * 0.16;
+                                painter.add(egui::Shape::convex_polygon(
+                                    vec![
+                                        pos2(c_pt.x - hw, c_pt.y - hh),
+                                        pos2(c_pt.x + hw, c_pt.y - hh),
+                                        pos2(c_pt.x, c_pt.y + hh * 1.4),
+                                    ],
+                                    fg,
+                                    Stroke::NONE,
+                                ));
+                            }
+                        }
                     }
                 };
                 paint_pane(r0, r1, c0, c1);
@@ -936,9 +1025,36 @@ pub fn show(
                     }
                 }
 
+                // AutoFilter dropdown button click
+                let mut clicked_filter = false;
+                if !pointed
+                    && !filling
+                    && !secondary
+                    && let Some(f) = filter
+                    && ui.input(|i| i.pointer.primary_pressed())
+                    && resp.is_pointer_button_down_on()
+                    && let Some(p) = ui.input(|i| i.pointer.interact_pos())
+                {
+                    let hr = f.header_row();
+                    if hr < rows && !rh.is_hidden(hr) {
+                        let (fc0, fc1) = f.col_range();
+                        for c in fc0..=fc1.min(cols - 1) {
+                            let clip = pane_clip(hr, c).intersect(view);
+                            let btn = filter_btn_rect(cell_rect(hr, c), zoom);
+                            if clip.contains(p) && btn.expand(2.0).contains(p) {
+                                grid_out.filter_click =
+                                    Some((c, pos2(cell_rect(hr, c).left(), btn.bottom() + 2.0)));
+                                clicked_filter = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+
                 // mouse selection
                 if !pointed
                     && !filling
+                    && !clicked_filter
                     && !secondary
                     && resp.is_pointer_button_down_on()
                     && let Some(p) = ui.input(|i| i.pointer.interact_pos())
@@ -1004,8 +1120,12 @@ pub fn show(
     let rh = &st.row_heights;
     let (r0, r1) = visible_range(off.y + fh, off.y + body.height(), rows, rh);
     let scrolled = painter.with_clip_rect(row_hdr.with_min_y(row_hdr.min.y + fh));
+    let filtered_rows = filter.and_then(|f| f.is_active().then(|| f.data_rows()).flatten());
     for (painter, rs) in [(&scrolled, r0.max(fr)..r1), (&painter, 0..fr)] {
         for r in rs {
+            if rh.is_hidden(r) {
+                continue;
+            }
             let y0 = row_hdr.min.y + rh.top(r) - if r < fr { 0.0 } else { off.y };
             let rect =
                 Rect::from_min_size(pos2(row_hdr.min.x, y0), vec2(row_hdr.width(), rh.height(r)));
@@ -1013,12 +1133,17 @@ pub fn show(
                 painter.rect_filled(rect, 0.0, sel_fill);
             }
             painter.line_segment([rect.left_bottom(), rect.right_bottom()], pal.header_border);
+            let hdr_color = if filtered_rows.is_some_and(|(a, b)| (a..=b).contains(&r)) {
+                visuals.selection.bg_fill
+            } else {
+                pal.header_text
+            };
             painter.text(
                 rect.right_center() - vec2(PAD, 0.0),
                 Align2::RIGHT_CENTER,
                 (r + 1).to_string(),
                 font.clone(),
-                pal.header_text,
+                hdr_color,
             );
         }
     }
@@ -1359,6 +1484,18 @@ fn prefix(widths: &[f32]) -> Vec<f32> {
     xs
 }
 
+/// Dropdown button on the right side of an AutoFilter header cell.
+fn filter_btn_rect(cell: Rect, zoom: f32) -> Rect {
+    let side = (16.0 * zoom)
+        .min((cell.height() - 3.0).max(6.0))
+        .min((cell.width() * 0.4).max(6.0));
+    let pad = 2.0 * zoom;
+    Rect::from_min_size(
+        pos2(cell.right() - side - pad, cell.center().y - side * 0.5),
+        vec2(side, side),
+    )
+}
+
 fn visible_range(top: f32, bottom: f32, rows: u32, rh: &RowHeights) -> (u32, u32) {
     (rh.row_at(top).min(rows), (rh.row_at(bottom) + 1).min(rows))
 }
@@ -1437,7 +1574,7 @@ mod tests {
             .build_ui_state(
                 move |ui, (st, origin): &mut (GridState, egui::Pos2)| {
                     *origin = ui.available_rect_before_wrap().min;
-                    show(ui, &sheet, st, &[], None, 1.0);
+                    show(ui, &sheet, st, &[], None, None, 1.0);
                 },
                 (GridState::default(), egui::Pos2::ZERO),
             )

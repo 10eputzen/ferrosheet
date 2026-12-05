@@ -7,7 +7,7 @@ use ironcalc::base::ClipboardData;
 use ironcalc::base::expressions::types::Area;
 
 use super::{EditSession, Step, bounds};
-use crate::{Selection, sort_order};
+use crate::{Selection, SortKey, sort_order_multi};
 
 impl EditSession {
     /// Sorts the rows of `rows` on `sheet` by their value in column `key`. One undo
@@ -19,12 +19,44 @@ impl EditSession {
         key: u32,
         descending: bool,
     ) -> Result<usize, String> {
+        self.sort_multi(
+            sheet,
+            rows,
+            &[SortKey {
+                col: key,
+                descending,
+            }],
+            false,
+        )
+    }
+
+    /// Sorts the rows of `rows` on `sheet` by multiple keys in priority order. One undo
+    /// step. Returns how many rows moved.
+    pub fn sort_multi(
+        &mut self,
+        sheet: usize,
+        rows: &Selection,
+        keys: &[SortKey],
+        case_sensitive: bool,
+    ) -> Result<usize, String> {
         let (r0, c0, r1, c1) = bounds(rows);
-        if r1 <= r0 {
+        if r1 <= r0 || keys.is_empty() {
             return Ok(0);
         }
-        let keys: Vec<_> = (r0..=r1).map(|r| self.cell(sheet, r, key).value).collect();
-        let order = sort_order(&keys, descending);
+        let key_cols: Vec<Vec<_>> = keys
+            .iter()
+            .map(|k| {
+                (r0..=r1)
+                    .map(|r| self.cell(sheet, r, k.col).value)
+                    .collect()
+            })
+            .collect();
+        let cols_ref: Vec<_> = key_cols
+            .iter()
+            .zip(keys.iter())
+            .map(|(vals, k)| (vals.as_slice(), k.descending))
+            .collect();
+        let order = sort_order_multi(&cols_ref, case_sensitive);
         let moves: Vec<(u32, u32)> = order
             .iter()
             .enumerate()
@@ -152,5 +184,57 @@ mod tests {
         assert_eq!(s.content(0, 1, 0), "b");
         assert_eq!(s.content(0, 2, 0), "");
         assert_eq!(s.content(0, 2, 1), "");
+    }
+
+    #[test]
+    fn multi_key_sort_moves_rows_and_one_undo_restores_original_order() {
+        let mut s = blank();
+        let data = [
+            ("Berlin", "10"),
+            ("Hamburg", "5"),
+            ("Berlin", "30"),
+            ("berlin", "20"),
+        ];
+        for (r, (city, qty)) in data.iter().enumerate() {
+            s.set_input(0, r as u32, 0, city).unwrap();
+            s.set_input(0, r as u32, 1, qty).unwrap();
+        }
+        let keys = [
+            SortKey {
+                col: 0,
+                descending: false,
+            },
+            SortKey {
+                col: 1,
+                descending: true,
+            },
+        ];
+        s.sort_multi(0, &rows(0, 0, 3, 1), &keys, false).unwrap();
+        let after: Vec<_> = (0..4)
+            .map(|r| (s.content(0, r, 0), s.content(0, r, 1)))
+            .collect();
+        assert_eq!(
+            after,
+            vec![
+                ("Berlin".into(), "30".into()),
+                ("berlin".into(), "20".into()),
+                ("Berlin".into(), "10".into()),
+                ("Hamburg".into(), "5".into()),
+            ]
+        );
+        // Single undo restores the entire original order.
+        assert!(s.undo());
+        let restored: Vec<_> = (0..4)
+            .map(|r| (s.content(0, r, 0), s.content(0, r, 1)))
+            .collect();
+        assert_eq!(
+            restored,
+            vec![
+                ("Berlin".into(), "10".into()),
+                ("Hamburg".into(), "5".into()),
+                ("Berlin".into(), "30".into()),
+                ("berlin".into(), "20".into()),
+            ]
+        );
     }
 }
