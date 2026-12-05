@@ -20,6 +20,7 @@ mod value;
 mod workbook;
 mod xls;
 mod xlsb;
+mod xlsx_filter;
 
 pub use csv::{Encoding, TextFormat, write as write_csv};
 pub use edit::{CellUpdate, EditSession, Fill, LineChange, Lines, NumberFormat, StyleChange};
@@ -39,3 +40,4 @@ pub use sheet::{CellStyle, HAlign, Sheet, Summary};
 pub use sort::{SortKey, SortRange, sort_order, sort_order_multi};
 pub use value::{CellError, CellValue, Locale, today_input};
 pub use workbook::{EXTENSIONS, LoadError, PREVIEW_ROWS, Workbook, cell_address, column_name};
+pub use xlsx_filter::{SheetFilter, write_filters, xlsx_filter};

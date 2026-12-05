@@ -536,18 +536,26 @@ impl App {
                     };
                     // A big sheet arrives twice: first a preview of its top rows, then
                     // in full. Keep the view (selection, scroll, widths) when it grows.
-                    match &mut doc.sheets[idx] {
+                    let v = match &mut doc.sheets[idx] {
                         Some(v) => {
                             v.grid.apply_layout(&sheet);
                             v.sheet = sheet;
                             v.summary = None;
+                            v
                         }
                         slot => {
                             let mut v = SheetView::new(sheet);
                             v.grid.apply_layout(&v.sheet);
                             v.grid.frozen = frozen;
-                            *slot = Some(v);
+                            slot.insert(v)
                         }
+                    };
+                    // The file's filter arrives with the full sheet (not the preview).
+                    if v.filter.is_none()
+                        && let Some(f) = v.sheet.file_filter()
+                    {
+                        v.filter = Some(f.clone());
+                        v.sync_filter_hidden();
                     }
                     // edits made while the full sheet was still loading
                     editing::refresh_sheet(doc, idx);
@@ -3903,6 +3911,44 @@ mod tests {
         assert_eq!(h.state_mut().active_view().unwrap().grid.frozen, (3, 2));
         run(&mut h, Cmd::Freeze(Some((0, 0))));
         assert_eq!(h.state_mut().active_view().unwrap().grid.frozen, (0, 0));
+    }
+
+    #[test]
+    fn the_file_filter_is_shown_and_saved_back() {
+        let dir = std::env::temp_dir()
+            .join("ferrosheet-tests")
+            .join("file-filter");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("filter.xlsx");
+        let mut wb = rust_xlsxwriter::Workbook::new();
+        let ws = wb.add_worksheet();
+        for (r, v) in ["Region", "East", "West", "East"].into_iter().enumerate() {
+            ws.write(r as u32, 0, v).unwrap();
+            ws.write(r as u32, 1, r as f64).unwrap();
+        }
+        ws.autofilter(0, 0, 3, 1).unwrap();
+        let east = rust_xlsxwriter::FilterCondition::new().add_list_filter("East");
+        ws.filter_column(0, &east).unwrap();
+        ws.set_row_hidden(2).unwrap();
+        wb.save(&path).unwrap();
+
+        let mut h = open(path.clone());
+        settle(&mut h, |app| {
+            app.active_view().is_some_and(|v| v.filter.is_some())
+        });
+        let filter = {
+            let v = h.state_mut().active_view().unwrap();
+            let f = v.filter.clone().unwrap();
+            assert_eq!(f.visible_count(&v.sheet), (2, 3));
+            assert!(v.grid.row_heights.is_hidden(2));
+            f
+        };
+        // no warning: the filter is saved with the file
+        edit_a1(&mut h, 2.0);
+        h.key_press_modifiers(Modifiers::COMMAND, Key::S);
+        settle(&mut h, |app| !app.dirty());
+        assert!(h.state().lossy.is_none());
+        assert_eq!(ferrosheet_core::xlsx_filter(&path, 0), Some(filter));
     }
 
     #[test]
