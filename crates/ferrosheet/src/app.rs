@@ -133,7 +133,9 @@ impl SheetView {
         match self.summary {
             Some((s, sum)) if s == sel => sum,
             _ => {
-                let sum = self.sheet.summary(&sel);
+                let sum = self
+                    .sheet
+                    .summary_visible(&sel, self.grid.row_heights.hidden());
                 self.summary = Some((sel, sum));
                 sum
             }
@@ -1214,7 +1216,8 @@ impl App {
             (grid::MAX_ROWS, grid::MAX_COLS)
         };
         let extend = m.shift && !matches!(key, Key::Enter | Key::Tab);
-        if !jump && dr != 0 && g.row_heights.has_hidden() {
+        // Also for jumps: Ctrl+Down must not stop on a hidden last row.
+        if dr != 0 && g.row_heights.has_hidden() {
             let next_r = g.row_heights.step_visible(g.selection.cursor.row, dr, rows);
             let next_c =
                 (i64::from(g.selection.cursor.col) + dc).clamp(0, i64::from(cols - 1)) as u32;
@@ -4166,6 +4169,52 @@ mod tests {
         let v = h.state_mut().active_view().unwrap();
         assert!(v.filter.is_none());
         assert!(!v.grid.row_heights.has_hidden());
+    }
+
+    #[test]
+    fn issue_61_jumps_skip_filtered_rows_and_status_bar_counts_visible_only() {
+        let dir = std::env::temp_dir()
+            .join("ferrosheet-tests")
+            .join("issue-61");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("filtered.xlsx");
+        let mut wb = rust_xlsxwriter::Workbook::new();
+        let ws = wb.add_worksheet();
+        for (r, (k, n)) in [("Key", 0.0), ("keep", 1.0), ("keep", 2.0), ("drop", 4.0)]
+            .into_iter()
+            .enumerate()
+        {
+            ws.write(r as u32, 0, k).unwrap();
+            if r > 0 {
+                ws.write(r as u32, 1, n).unwrap();
+            }
+        }
+        wb.save(&path).unwrap();
+        let mut h = open(path);
+        {
+            let v = h.state_mut().active_view().unwrap();
+            let mut f = ferrosheet_core::AutoFilter::from_selection(
+                &v.sheet,
+                &Selection::single(CellPos::new(0, 0)),
+            );
+            f.columns.insert(0, ["keep".to_owned()].into());
+            v.filter = Some(f);
+            v.sync_filter_hidden();
+            assert!(v.grid.row_heights.is_hidden(3));
+        }
+        // the last row is filtered out: Ctrl+Down stops on the last visible one
+        select(&mut h, 0, 1);
+        h.key_press_modifiers(Modifiers::COMMAND, Key::ArrowDown);
+        h.run();
+        let v = h.state_mut().active_view().unwrap();
+        assert_eq!(v.grid.selection.cursor, CellPos::new(2, 1));
+        // B1:B4 sums the visible numbers only
+        v.grid.selection = Selection {
+            anchor: CellPos::new(0, 1),
+            cursor: CellPos::new(3, 1),
+        };
+        let sum = v.summary();
+        assert_eq!((sum.numbers, sum.sum), (2, 3.0));
     }
 
     #[test]
