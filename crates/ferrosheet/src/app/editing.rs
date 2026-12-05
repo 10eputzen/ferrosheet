@@ -2,14 +2,16 @@
 //! built on the first edit, in the background), then applied, and the cells they touch
 //! are copied back into the sheets on screen.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use eframe::egui::{self, Color32, ViewportCommand};
 use ferrosheet_core::{
-    CellPos, EditSession, Fill, HAlign, Lines, NumberFormat, Query, Selection, Sheet, SortKey,
-    SortRange, StyleChange, ref_text, save_losses, splice, write_csv,
+    AutoFilter, CellPos, EditSession, Fill, HAlign, Lines, NumberFormat, Query, Selection, Sheet,
+    SheetFilter, SortKey, SortRange, StyleChange, ref_text, save_losses, splice, write_csv,
+    write_filters, xlsx_filter,
 };
 
 use super::{App, Doc, SheetView};
@@ -152,6 +154,54 @@ const COLORS: [[u8; 3]; 9] = [
 
 /// Standard font sizes (in points) offered in the format bar and Format menu.
 pub(super) const FONT_SIZES: [u16; 12] = [8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 36];
+
+/// A sheet's filter as saving writes it (see [`SheetFilter`]).
+struct SavedFilter {
+    filter: Option<AutoFilter>,
+    hidden: BTreeSet<u32>,
+    shown: Option<(u32, u32)>,
+}
+
+/// Per sheet, the filter to add to the saved file: the engine drops filters. Sheets not
+/// opened here keep the filter of the original file (read before it is overwritten); the
+/// engine keeps their hidden rows itself. Rows the file's filter hid stay hidden in the
+/// engine too, so they are shown again where the filter here no longer hides them.
+fn filters_to_save(doc: &Doc) -> Vec<Option<SavedFilter>> {
+    let from_file = is_xlsx(&doc.path);
+    doc.sheets
+        .iter()
+        .zip(&doc.source)
+        .map(|(v, src)| {
+            let file = src
+                .filter(|_| from_file)
+                .and_then(|i| xlsx_filter(&doc.path, i));
+            let Some(v) = v else {
+                return Some(SavedFilter {
+                    filter: Some(file?),
+                    hidden: BTreeSet::new(),
+                    shown: None,
+                });
+            };
+            let filter = v.filter.clone();
+            let shown = filter
+                .as_ref()
+                .or(file.as_ref())
+                .and_then(AutoFilter::data_rows);
+            if filter.is_none() && shown.is_none() {
+                return None;
+            }
+            let hidden = filter
+                .as_ref()
+                .map(|f| f.hidden_rows(&v.sheet))
+                .unwrap_or_default();
+            Some(SavedFilter {
+                filter,
+                hidden,
+                shown,
+            })
+        })
+        .collect()
+}
 
 /// Files saved in place; everything else is saved as a new `.xlsx`. A text file
 /// holds one sheet, so once sheets were added it becomes a workbook.
@@ -547,7 +597,22 @@ impl App {
         let as_text = path == doc.path && !is_xlsx(&path);
         let result = match (as_text, doc.text_format, doc.sheets.first()) {
             (true, Some(format), Some(Some(v))) => write_text(&path, &v.sheet, format),
-            _ => s.save_xlsx(&path),
+            _ => {
+                let filters = filters_to_save(doc);
+                s.save_xlsx(&path).and_then(|()| {
+                    let filters: Vec<Option<SheetFilter>> = filters
+                        .iter()
+                        .map(|f| {
+                            f.as_ref().map(|f| SheetFilter {
+                                filter: f.filter.as_ref(),
+                                hidden: &f.hidden,
+                                shown: f.shown,
+                            })
+                        })
+                        .collect();
+                    write_filters(&path, &s.sheet_names(), &filters)
+                })
+            }
         };
         match result {
             Ok(()) => {
