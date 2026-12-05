@@ -9,7 +9,7 @@ A fast, lightweight spreadsheet viewer written in Rust. Opens `.xls`, `.xlsx`, `
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="docs/screenshot-light.png">
-  <img alt="ferrosheet showing an invoice workbook with formulas, dates and a selected range" src="docs/screenshot-dark.png">
+  <img alt="ferrosheet showing an invoice workbook with an active AutoFilter, the formatting toolbar and a selected range" src="docs/screenshot-dark.png">
 </picture>
 
 ## Why
