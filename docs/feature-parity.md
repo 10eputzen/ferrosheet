@@ -11,7 +11,7 @@ Spreadsheet functions (SUM, VLOOKUP, …) have their own list: [function parity]
 | Open xls, xlsx, xlsm, xlsb, ods | ✅ | ✅ |
 | Open csv, tsv | ✅ (import dialog) | ✅ delimiter, encoding and decimals detected, no dialog; codes with leading zeros stay text |
 | Open other formats (Numbers, dbf, html, xml, Lotus) | ✅ | ❌ |
-| Save | all formats | 🟡 xlsx and csv in place, other formats as `.xlsx`. An xlsx keeps values, formulas, cell formatting, number formats, merged cells, widths, heights, frozen panes, links, conditional formatting and names; comments, drop-downs, filters, tables, charts/pictures, pivot tables and print settings are lost, and ferrosheet warns before overwriting such a file |
+| Save | all formats | 🟡 xlsx and csv in place, other formats as `.xlsx`. An xlsx keeps values, formulas, cell formatting, number formats, merged cells, widths, heights, frozen panes, links, conditional formatting, names and AutoFilters with value lists; comments, drop-downs, filter conditions (greater than, top 10, colour), tables, charts/pictures, pivot tables and print settings are lost, and ferrosheet warns before overwriting such a file |
 | Export PDF, html | ✅ | 🟡 PDF of the sheet or selection on A4 portrait; no html |
 | Password-protected files | ✅ | ❌ |
 | Templates | ✅ | ❌ |
@@ -42,7 +42,7 @@ Spreadsheet functions (SUM, VLOOKUP, …) have their own list: [function parity]
 | Select cells, rows, columns, all | ✅ | ✅ |
 | Copy as tab-separated text (pastes into Excel, Sheets, mail) | ✅ | ✅ plus raw values with Ctrl+Shift+C, and as a Markdown table |
 | Sort | ✅ | ✅ by the cursor's column, ascending or descending (*Data* menu, right-click); one cell sorts the block around it and keeps a header row; one undo step |
-| Filter | ✅ | ❌ (maybe later, view-only) |
+| Filter | ✅ | ✅ AutoFilter by value list (*Data → Filter*, Ctrl+Shift+L); read from and saved to xlsx |
 | Sum, average and count of the selection in the status bar | ✅ | ✅ |
 | **Editing** | | |
 | Edit cells | ✅ | ✅ |

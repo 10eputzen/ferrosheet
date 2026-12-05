@@ -1,6 +1,7 @@
 //! What saving an `.xlsx` in place would drop. The editing engine writes cells, styles,
 //! number formats, merged cells, column widths, row heights, frozen panes, hyperlinks,
-//! conditional formatting and names; the parts listed here it neither reads nor writes.
+//! conditional formatting and names, and ferrosheet adds filters; the parts listed here
+//! are neither read nor written.
 
 use std::io::Read;
 use std::path::Path;
@@ -63,7 +64,20 @@ pub fn save_losses(path: &Path) -> Vec<Loss> {
         if xml.contains("<dataValidation") || xml.contains(":dataValidation") {
             found.push(Loss::Validation);
         }
-        if xml.contains("<autoFilter") {
+        // Filters with value lists are written back; conditions (greater than, top 10,
+        // colour, date groups) are not.
+        if xml.contains("<autoFilter")
+            && [
+                "<customFilters",
+                "<top10",
+                "<dynamicFilter",
+                "<colorFilter",
+                "<iconFilter",
+                "<dateGroupItem",
+            ]
+            .iter()
+            .any(|t| xml.contains(t))
+        {
             found.push(Loss::Filter);
         }
     }

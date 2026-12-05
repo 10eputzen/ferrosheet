@@ -131,6 +131,8 @@ pub(crate) fn merges(dims: Vec<calamine::Dimensions>) -> Vec<(CellPos, CellPos)>
 pub(crate) struct XlsxExtras {
     pub merges: Vec<(CellPos, CellPos)>,
     pub layout: Layout,
+    /// The sheet's AutoFilter (only when the whole part was read).
+    pub filter: Option<crate::AutoFilter>,
 }
 
 /// Merged ranges, column widths and row heights of sheet `idx` of an `.xlsx`, found by
@@ -149,9 +151,12 @@ pub(crate) fn xlsx_extras(path: &std::path::Path, idx: usize, limit: Option<usiz
     let Ok(mut entry) = zip.by_name(part) else {
         return out;
     };
-    let tag = regex::bytes::Regex::new(r"<(?:\w+:)?(?:mergeCell|row|col|sheetFormatPr)\s[^>]*>")
-        .expect("valid regex");
+    let tag = regex::bytes::Regex::new(
+        r"<(?:\w+:)?(?:mergeCell|row|col|sheetFormatPr)\s[^>]*>|</?(?:\w+:)?(?:autoFilter|filterColumn|filters|filter|customFilters|top10|dynamicFilter|colorFilter|iconFilter|dateGroupItem)\b[^>]*>",
+    )
+    .expect("valid regex");
     let mut sizes = XlsxSizes::default();
+    let mut filter = crate::xlsx_filter::FilterScan::default();
     let mut read = 0;
     let mut buf: Vec<u8> = Vec::with_capacity(1 << 20);
     let mut chunk = vec![0u8; 1 << 20];
@@ -165,7 +170,17 @@ pub(crate) fn xlsx_extras(path: &std::path::Path, idx: usize, limit: Option<usiz
         let mut done = 0;
         for m in tag.find_iter(&buf) {
             if let Ok(t) = std::str::from_utf8(m.as_bytes()) {
-                sizes.tag(t, &mut out.merges);
+                let name = t
+                    .trim_start_matches(['<', '/'])
+                    .split(|c: char| c.is_whitespace() || c == '/' || c == '>')
+                    .next()
+                    .unwrap_or("");
+                let name = name.rsplit(':').next().unwrap_or(name);
+                if crate::xlsx_filter::TAGS.contains(&name) {
+                    filter.tag(t, name);
+                } else {
+                    sizes.tag(t, &mut out.merges);
+                }
             }
             done = m.end();
         }
@@ -177,6 +192,9 @@ pub(crate) fn xlsx_extras(path: &std::path::Path, idx: usize, limit: Option<usiz
         buf.drain(..keep_from);
     }
     out.layout = sizes.layout.finish();
+    if limit.is_none() {
+        out.filter = filter.finish();
+    }
     out
 }
 

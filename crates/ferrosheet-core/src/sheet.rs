@@ -71,6 +71,8 @@ pub struct Sheet {
     merges: Vec<(CellPos, CellPos)>,
     /// Column widths and row heights from the file.
     layout: Layout,
+    /// The AutoFilter the file stores for this sheet.
+    filter: Option<crate::AutoFilter>,
     /// Lower-cased display text, built on first search.
     lower: OnceLock<Vec<Box<str>>>,
 }
@@ -160,6 +162,16 @@ impl Sheet {
     pub(crate) fn with_layout(mut self, layout: Layout) -> Sheet {
         self.layout = layout.clip_rows(self.rows);
         self
+    }
+
+    pub(crate) fn with_filter(mut self, filter: Option<crate::AutoFilter>) -> Sheet {
+        self.filter = filter;
+        self
+    }
+
+    /// The AutoFilter the file stores for this sheet (xlsx only).
+    pub fn file_filter(&self) -> Option<&crate::AutoFilter> {
+        self.filter.as_ref()
     }
 
     /// Column widths and row heights the file sets.

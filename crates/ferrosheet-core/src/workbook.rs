@@ -191,7 +191,8 @@ impl Workbook {
                 let extras = guard(|| Ok(styles::xlsx_extras(path, idx, None))).unwrap_or_default();
                 Ok(sheet
                     .with_file_styles(file_styles, extras.merges)
-                    .with_layout(extras.layout))
+                    .with_layout(extras.layout)
+                    .with_filter(extras.filter))
             }
             Sheets::Xlsb(xlsb) => {
                 let grid = guard(|| {
