@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::{CellPos, Selection, Sheet};
+use crate::{CellPos, Lines, Selection, Sheet};
 
 /// Active AutoFilter on a sheet: header is the top row of `area`, and `columns`
 /// maps each filtered column to the set of allowed display values (`""` = empty).
@@ -77,6 +77,50 @@ impl AutoFilter {
         }
     }
 
+    /// Follows `count` rows or columns inserted or deleted at `at`, like a cell range in a
+    /// formula: the range moves, grows or shrinks, and filtered columns keep their filter.
+    /// Returns `false` when the filter is gone (its header row or all its columns deleted).
+    pub fn shift_lines(&mut self, lines: Lines, insert: bool, at: u32, count: u32) -> bool {
+        let (tl, br) = self.area.bounds();
+        match lines {
+            Lines::Rows => {
+                if !insert && (at..at.saturating_add(count)).contains(&tl.row) {
+                    return false;
+                }
+                let Some((r0, r1)) = shift_range(tl.row, br.row, insert, at, count) else {
+                    return false;
+                };
+                self.area = Selection {
+                    anchor: CellPos::new(r0, tl.col),
+                    cursor: CellPos::new(r1, br.col),
+                };
+            }
+            Lines::Cols => {
+                let Some((c0, c1)) = shift_range(tl.col, br.col, insert, at, count) else {
+                    return false;
+                };
+                self.area = Selection {
+                    anchor: CellPos::new(tl.row, c0),
+                    cursor: CellPos::new(br.row, c1),
+                };
+                let end = at.saturating_add(count);
+                self.columns = std::mem::take(&mut self.columns)
+                    .into_iter()
+                    .filter_map(|(c, allowed)| {
+                        let c = match (insert, c >= at, c >= end) {
+                            (true, true, _) => c.saturating_add(count),
+                            (false, true, false) => return None,
+                            (false, true, true) => c - count,
+                            _ => c,
+                        };
+                        Some((c, allowed))
+                    })
+                    .collect();
+            }
+        }
+        true
+    }
+
     pub fn clear_column(&mut self, col: u32) {
         self.columns.remove(&col);
     }
@@ -139,6 +183,34 @@ impl AutoFilter {
         let hidden = self.hidden_rows(sheet).len();
         (total.saturating_sub(hidden), total)
     }
+}
+
+/// The lines `lo..=hi` after `count` lines were inserted or deleted at `at`; `None` when
+/// all of them were deleted.
+fn shift_range(lo: u32, hi: u32, insert: bool, at: u32, count: u32) -> Option<(u32, u32)> {
+    if insert {
+        return Some(if at <= lo {
+            (lo.saturating_add(count), hi.saturating_add(count))
+        } else if at <= hi {
+            (lo, hi.saturating_add(count))
+        } else {
+            (lo, hi)
+        });
+    }
+    let end = at.saturating_add(count);
+    let gone = end.min(hi + 1).saturating_sub(at.max(lo));
+    let kept = (hi - lo + 1) - gone;
+    if kept == 0 {
+        return None;
+    }
+    let lo2 = if lo < at {
+        lo
+    } else if lo >= end {
+        lo - count
+    } else {
+        at
+    };
+    Some((lo2, lo2 + kept - 1))
 }
 
 #[cfg(test)]
@@ -212,5 +284,50 @@ mod tests {
         assert!(!f.is_col_filtered(0));
         assert!(f.is_col_filtered(1));
         assert_eq!(f.hidden_rows(&s), BTreeSet::from([1, 4]));
+    }
+
+    fn range(f: &AutoFilter) -> (u32, u32, u32, u32) {
+        let (tl, br) = f.area.bounds();
+        (tl.row, tl.col, br.row, br.col)
+    }
+
+    #[test]
+    fn filter_range_follows_inserted_and_deleted_rows() {
+        let s = sample_sheet();
+        let mut f = AutoFilter::from_selection(&s, &Selection::single(CellPos::new(1, 0)));
+        assert_eq!(range(&f), (0, 0, 4, 2));
+        // Rows above the table push it down, rows inside make it longer.
+        assert!(f.shift_lines(Lines::Rows, true, 0, 2));
+        assert_eq!(range(&f), (2, 0, 6, 2));
+        assert!(f.shift_lines(Lines::Rows, true, 4, 1));
+        assert_eq!(range(&f), (2, 0, 7, 2));
+        // Rows below the table leave it alone.
+        assert!(f.shift_lines(Lines::Rows, true, 8, 3));
+        assert_eq!(range(&f), (2, 0, 7, 2));
+        // Deleting data rows shrinks it, deleting rows above moves it up.
+        assert!(f.shift_lines(Lines::Rows, false, 6, 5));
+        assert_eq!(range(&f), (2, 0, 5, 2));
+        assert!(f.shift_lines(Lines::Rows, false, 0, 2));
+        assert_eq!(range(&f), (0, 0, 3, 2));
+        // Deleting the header row removes the filter.
+        assert!(!f.shift_lines(Lines::Rows, false, 0, 1));
+    }
+
+    #[test]
+    fn filtered_columns_move_with_inserted_and_deleted_columns() {
+        let s = sample_sheet();
+        let mut f = AutoFilter::from_selection(&s, &Selection::single(CellPos::new(1, 0)));
+        f.set_column(&s, 1, BTreeSet::from(["Done".to_owned()]));
+        f.set_column(&s, 2, BTreeSet::from(["10".to_owned()]));
+        assert!(f.shift_lines(Lines::Cols, true, 1, 2));
+        assert_eq!(range(&f), (0, 0, 4, 4));
+        assert_eq!(f.columns.keys().copied().collect::<Vec<_>>(), [3, 4]);
+        // Deleting a filtered column drops its filter, the one right of it moves left.
+        assert!(f.shift_lines(Lines::Cols, false, 3, 1));
+        assert_eq!(range(&f), (0, 0, 4, 3));
+        assert_eq!(f.columns.keys().copied().collect::<Vec<_>>(), [3]);
+        assert_eq!(f.columns[&3], BTreeSet::from(["10".to_owned()]));
+        // Deleting every column removes the filter.
+        assert!(!f.shift_lines(Lines::Cols, false, 0, 10));
     }
 }

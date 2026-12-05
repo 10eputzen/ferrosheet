@@ -270,10 +270,21 @@ fn move_sizes(
     count: u32,
     undo: bool,
 ) {
-    let grid = sheet
+    let view = sheet
         .and_then(|i| doc.sheets.get_mut(i))
-        .and_then(|v| v.as_mut())
-        .map(|v| &mut v.grid);
+        .and_then(|v| v.as_mut());
+    let grid = match view {
+        Some(v) => {
+            // The AutoFilter range moves with its table; `rebuild_moved` hides its rows anew.
+            if let Some(f) = &mut v.filter
+                && !f.shift_lines(lines, insert != undo, at, count)
+            {
+                v.filter = None;
+            }
+            Some(&mut v.grid)
+        }
+        None => None,
+    };
     if insert != undo {
         // Lines come in: new ones, a redone insertion, or deleted ones coming back
         let restore = if undo { doc.removed.pop() } else { None };

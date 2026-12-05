@@ -706,9 +706,14 @@ impl App {
             return;
         };
         let sel = v.grid.selection;
-        let text = copy_text_visible(&v.sheet, &sel, f, v.grid.row_heights.hidden());
+        let hidden = v.grid.row_heights.hidden();
+        let text = copy_text_visible(&v.sheet, &sel, f, hidden);
         let n = sel.cell_count();
-        doc.copied = Some(Copied {
+        // Pasting copied cells takes the whole range; with filtered-out rows inside it,
+        // only the visible text may be pasted, so the copy goes out as plain text.
+        let (tl, br) = sel.bounds();
+        let skips_rows = hidden.range(tl.row..=br.row).next().is_some();
+        doc.copied = (!skips_rows).then(|| Copied {
             sheet,
             sel,
             text: text.clone(),
@@ -4129,12 +4134,61 @@ mod tests {
         h.step();
         assert_eq!(copied(&h).as_deref(), Some("Item\tQty\r\nScrews M4\t120"));
 
+        // Pasting that copy brings only the visible rows, not the filtered-out ones.
+        select(&mut h, 30, 0);
+        h.event(Event::Paste("Item\tQty\r\nScrews M4\t120".into()));
+        settle(&mut h, |app| {
+            app.active_view()
+                .is_some_and(|v| v.sheet.display(31, 0) == "Screws M4")
+        });
+        assert_eq!(value(&mut h, 32, 0), CellValue::Empty);
+
         // Turning AutoFilter off unhides all rows.
         h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::L);
         h.run();
         let v = h.state_mut().active_view().unwrap();
         assert!(v.filter.is_none());
         assert!(!v.grid.row_heights.has_hidden());
+    }
+
+    #[test]
+    fn autofilter_range_moves_with_inserted_rows() {
+        let mut h = open(demo());
+        h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::L);
+        h.run();
+        {
+            let v = h.state_mut().active_view().unwrap();
+            let sheet = std::sync::Arc::clone(&v.sheet);
+            let f = v.filter.as_mut().unwrap();
+            f.set_column(
+                &sheet,
+                0,
+                std::collections::BTreeSet::from(["Screws M4".to_owned()]),
+            );
+            v.sync_filter_hidden();
+            assert!(v.grid.row_heights.is_hidden(2));
+        }
+        // Two rows inserted above the table: header and hidden rows move down with it.
+        let ctx = h.ctx.clone();
+        h.state_mut().queue(
+            &ctx,
+            super::Op::Lines {
+                sheet: 0,
+                lines: ferrosheet_core::Lines::Rows,
+                insert: true,
+                at: 0,
+                count: 2,
+            },
+        );
+        settle(&mut h, |app| {
+            app.active_view()
+                .is_some_and(|v| v.sheet.display(2, 0) == "Item")
+        });
+        let v = h.state_mut().active_view().unwrap();
+        assert_eq!(v.filter.as_ref().unwrap().header_row(), 2);
+        let rh = &v.grid.row_heights;
+        assert!(!rh.is_hidden(2) && !rh.is_hidden(3));
+        assert!(rh.is_hidden(4), "row 2 before the insertion stays hidden");
     }
 
     #[test]
