@@ -207,3 +207,23 @@ fn lists_defined_names_without_internal_ones() {
         ))
     );
 }
+
+/// SheetJS writes `.xlsb` cells as the short records without a column number
+/// (BrtShortRk, BrtShortSt, ...); each one belongs to the column after the previous cell.
+#[test]
+fn xlsb_short_cell_records() {
+    let mut wb = Workbook::open(&fixture("layout.xlsb"), Locale::German).unwrap();
+    let s = wb.load_sheet(0).unwrap();
+    assert_eq!(s.display(0, 0), "Title");
+    let rows: Vec<Vec<String>> = (2..5)
+        .map(|r| (0..3).map(|c| s.display(r, c).into_owned()).collect())
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ["Item", "Amount", "Note"],
+            ["Paper", "12,5", "x"],
+            ["Pens", "3", "y"],
+        ]
+    );
+}

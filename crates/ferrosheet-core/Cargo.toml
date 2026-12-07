@@ -10,8 +10,8 @@ authors.workspace = true
 [dependencies]
 # Safety checks before calamine parses a file, and csv encoding and delimiter detection.
 # From the excel-rs repository at a fixed commit (not published on crates.io).
-excel-rs-core = { git = "https://github.com/10eputzen/excel-rs", rev = "e23281482fc4863318d13df4a673bc227efd8aaf", default-features = false }
-calamine = { version = "0.39", features = ["dates"] }
+excel-rs-core = { git = "https://github.com/10eputzen/excel-rs", rev = "924dbdaf3332498e032a3cc84f129f279d5041b8", default-features = false }
+calamine = { version = "0.40", features = ["dates"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 csv = "1"
 regex = "1"
@@ -23,7 +23,7 @@ serde_json = "1"
 # Reads the cell formats of .ods files (already a dependency of calamine).
 quick-xml = "0.42"
 zip = { version = "9", default-features = false, features = ["deflate"] }
-cfb = "0.16.0"
+cfb = "0.17"
 # PDF export: pure Rust, embeds a subset of the font.
 krilla = { version = "0.8", default-features = false, features = ["simple-text"] }
 # Text widths for aligning text in cells (already a dependency of krilla).
