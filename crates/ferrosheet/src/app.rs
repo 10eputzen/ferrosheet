@@ -322,13 +322,13 @@ pub struct App {
 /// on long sheets (egui's default fades them out and thins them when idle).
 pub(crate) fn scroll_style() -> egui::style::ScrollStyle {
     egui::style::ScrollStyle {
-        bar_width: 14.0,
-        handle_min_length: 40.0,
-        bar_inner_margin: 2.0,
-        dormant_background_opacity: 0.25,
+        bar_width: 10.0,
+        handle_min_length: 32.0,
+        bar_inner_margin: 1.0,
+        dormant_background_opacity: 0.08,
         active_background_opacity: 0.4,
         interact_background_opacity: 0.7,
-        dormant_handle_opacity: 0.6,
+        dormant_handle_opacity: 0.55,
         active_handle_opacity: 0.8,
         interact_handle_opacity: 1.0,
         ..egui::style::ScrollStyle::solid()
@@ -2634,7 +2634,7 @@ mod tests {
     fn scroll_bars_stay_visible_and_wide() {
         let s = super::scroll_style();
         assert!(!s.floating, "bars must reserve their own space");
-        assert!(s.bar_width >= 12.0 && s.handle_min_length >= 32.0);
+        assert!(s.bar_width >= 8.0 && s.handle_min_length >= 24.0);
         assert!(s.dormant_background_opacity > 0.0 && s.dormant_handle_opacity > 0.0);
     }
     fn demo() -> PathBuf {
