@@ -318,6 +318,23 @@ pub struct App {
     filter_popup: Option<FilterPopup>,
 }
 
+/// Scroll bars that are always visible, wide enough to hit and never shrink to a sliver
+/// on long sheets (egui's default fades them out and thins them when idle).
+pub(crate) fn scroll_style() -> egui::style::ScrollStyle {
+    egui::style::ScrollStyle {
+        bar_width: 14.0,
+        handle_min_length: 40.0,
+        bar_inner_margin: 2.0,
+        dormant_background_opacity: 0.25,
+        active_background_opacity: 0.4,
+        interact_background_opacity: 0.7,
+        dormant_handle_opacity: 0.6,
+        active_handle_opacity: 0.8,
+        interact_handle_opacity: 1.0,
+        ..egui::style::ScrollStyle::solid()
+    }
+}
+
 impl App {
     /// Shows sheet `idx` once the file is open.
     pub fn restore_sheet(&mut self, idx: usize) {
@@ -332,6 +349,7 @@ impl App {
         };
         // Ctrl+Plus/Minus zoom the grid, not the whole window.
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
+        ctx.all_styles_mut(|s| s.spacing.scroll = scroll_style());
         if app.settings.check_due(settings::now())
             && let Some(rx) = update::check(ctx.clone(), app.settings.beta)
         {
@@ -2595,6 +2613,7 @@ fn zoom_button(ui: &mut egui::Ui, glyph: &str, name: &'static str) -> bool {
 
 #[cfg(test)]
 mod tests {
+
     //! Drive the whole app like a user would: open the demo workbook, press keys,
     //! copy, search, switch sheets. The loader runs on its own thread, so tests wait
     //! for it with [`settle`].
@@ -2611,6 +2630,13 @@ mod tests {
     use crate::{grid, text};
     use eframe::egui::accesskit::Role;
 
+    #[test]
+    fn scroll_bars_stay_visible_and_wide() {
+        let s = super::scroll_style();
+        assert!(!s.floating, "bars must reserve their own space");
+        assert!(s.bar_width >= 12.0 && s.handle_min_length >= 32.0);
+        assert!(s.dormant_background_opacity > 0.0 && s.dormant_handle_opacity > 0.0);
+    }
     fn demo() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../ferrosheet-core/tests/fixtures/demo.xlsx")
     }
