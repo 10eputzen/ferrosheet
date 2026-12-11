@@ -4487,7 +4487,14 @@ mod tests {
     fn fallback_font_renders_symbols_instead_of_tofu_in_grid_and_pdf() {
         let symbols_path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../ferrosheet-core/tests/fixtures/symbols.xlsx");
-        let mut h = open(symbols_path);
+        // symbols.xlsx also includes CJK rows whose system fonts may be absent on minimal Linux CI.
+        let mut h = Harness::builder()
+            .with_size([900.0, 600.0])
+            .allow_missing_glyphs()
+            .build_eframe(move |cc| App::new(&cc.egui_ctx, Some(symbols_path)));
+        settle(&mut h, |app| {
+            app.active_view().is_some_and(|v| v.formulas_loaded)
+        });
 
         // Select B2 ("Standard → Extended") so it shows in both the grid and the formula bar,
         // and step once in both light and dark themes.
@@ -4510,13 +4517,15 @@ mod tests {
         let required = "←→↑↓↔⇒≤≥≠≈∑√∞±✓✗★☎©®™€£¥§─│┌■●▲";
         h.ctx.fonts_mut(|f| {
             let font_id = egui::FontId::proportional(13.0);
+            let tofu = f.layout_no_wrap("\u{E000}".into(), font_id.clone(), egui::Color32::BLACK);
+            let tofu_uv = tofu.rows[0].glyphs[0].uv_rect;
             for ch in required.chars() {
                 let g = f.layout_no_wrap(ch.to_string(), font_id.clone(), egui::Color32::BLACK);
                 let glyph = &g.rows[0].glyphs[0];
                 assert_eq!(glyph.chr, ch);
-                assert!(
-                    glyph.size().x > 0.0 && glyph.uv_rect.size.x > 0.0,
-                    "character {ch:?} (U+{:04X}) had an empty glyph",
+                assert_ne!(
+                    glyph.uv_rect, tofu_uv,
+                    "character {ch:?} (U+{:04X}) fell back to the tofu glyph",
                     ch as u32
                 );
             }
