@@ -83,15 +83,15 @@ impl App {
             .chain(&mut heights)
             .for_each(|s| *s *= PT_PER_PX);
         let sheet = v.sheet.clone();
+        let mut fonts = self.fonts.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         let repaint = ctx.clone();
         std::thread::spawn(move || {
             let work = || {
+                fonts.extend_for_sheet(&sheet);
                 paginate(&sheet, first, last, &widths, &heights)
                     .map_err(|TooManyPages(n)| text::too_many_pages(n, MAX_PAGES))
-                    .and_then(|pages| {
-                        write_pdf(&pages, epaint_default_fonts::UBUNTU_LIGHT, &sheet.name)
-                    })
+                    .and_then(|pages| write_pdf(&pages, fonts.faces(), &sheet.name))
                     .and_then(|pdf| save(&path, &pdf, print))
                     .and_then(|path| {
                         if print {

@@ -896,6 +896,7 @@ impl App {
             g.scroll_to = Some(g.selection.cursor);
         }
         if e.text != e.original {
+            self.ensure_fonts_for_text(ctx, &e.text);
             self.queue(
                 ctx,
                 Op::Input {
@@ -940,7 +941,10 @@ impl App {
                 sheet,
                 sel,
             },
-            _ => Op::Paste { sheet, sel, text },
+            _ => {
+                self.ensure_fonts_for_text(ctx, &text);
+                Op::Paste { sheet, sel, text }
+            }
         };
         self.queue(ctx, op);
     }
