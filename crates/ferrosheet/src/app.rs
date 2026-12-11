@@ -12,9 +12,10 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 
 use eframe::egui::{self, Event, Key, Modifiers, ViewportCommand};
 use ferrosheet_core::{
-    AutoFilter, CellPos, CellStyle, CellValue, CopyFormat, EXTENSIONS, HAlign, Lines, Loss, Query,
-    Selection, Sheet, SortKey, SortRange, StyleChange, Summary, TextFormat, column_name,
-    copy_text_visible, find_all, is_name, parse_reference, ref_text, resolve_name,
+    AutoFilter, CellPos, CellStyle, CellValue, CopyFormat, EXTENSIONS, FontBytes, FontChain,
+    HAlign, Lines, Loss, PRIMARY_FONT_NAME, Query, Selection, Sheet, SortKey, SortRange,
+    StyleChange, Summary, TextFormat, column_name, copy_text_visible, find_all, is_name,
+    parse_reference, ref_text, resolve_name,
 };
 
 use editing::{After, Copied, Engine, Op};
@@ -316,6 +317,37 @@ pub struct App {
     sort_dialog: Option<SortDialog>,
     /// The AutoFilter column dropdown, while open.
     filter_popup: Option<FilterPopup>,
+    /// Shared font fallback chain (embedded + lazily loaded system fonts).
+    fonts: FontChain,
+}
+
+/// Installs the fallback fonts from `chain` into `ctx` right after the primary font,
+/// keeping egui's default emoji fonts at the end of each family.
+fn install_fonts(ctx: &egui::Context, chain: &FontChain) {
+    let mut defs = egui::FontDefinitions::default();
+    let names: Vec<String> = chain
+        .fallback_faces()
+        .iter()
+        .map(|face| {
+            let mut data = match &face.data {
+                FontBytes::Static(b) => egui::FontData::from_static(b),
+                FontBytes::Owned(b) => egui::FontData::from_owned(b.as_ref().clone()),
+            };
+            data.index = face.index;
+            defs.font_data.insert(face.name.clone(), Arc::new(data));
+            face.name.clone()
+        })
+        .collect();
+    for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+        if let Some(list) = defs.families.get_mut(&family) {
+            let pos = list
+                .iter()
+                .position(|n| n == PRIMARY_FONT_NAME)
+                .map_or(list.len(), |i| i + 1);
+            list.splice(pos..pos, names.iter().cloned());
+        }
+    }
+    ctx.set_fonts(defs);
 }
 
 /// Scroll bars that are always visible, wide enough to hit and never shrink to a sliver
@@ -341,6 +373,12 @@ impl App {
         self.restore_sheet = Some(idx);
     }
 
+    pub(super) fn ensure_fonts_for_text(&mut self, ctx: &egui::Context, text: &str) {
+        if self.fonts.extend_for_text(text) {
+            install_fonts(ctx, &self.fonts);
+        }
+    }
+
     pub fn new(ctx: &egui::Context, path: Option<PathBuf>) -> Self {
         let mut app = App {
             recent: Recent::load(),
@@ -350,6 +388,7 @@ impl App {
         // Ctrl+Plus/Minus zoom the grid, not the whole window.
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
         ctx.all_styles_mut(|s| s.spacing.scroll = scroll_style());
+        install_fonts(ctx, &app.fonts);
         if app.settings.check_due(settings::now())
             && let Some(rx) = update::check(ctx.clone(), app.settings.beta)
         {
@@ -540,6 +579,12 @@ impl App {
                     doc.source = (0..names.len()).map(Some).collect();
                     doc.names = names;
                     doc.text_format = text_format;
+                    if self
+                        .fonts
+                        .extend_for_chars(doc.names.iter().flat_map(|n| n.chars()))
+                    {
+                        install_fonts(ctx, &self.fonts);
+                    }
                     self.recent.push(&doc.path);
                     if let Some(i) = self.restore_sheet.take()
                         && i < doc.names.len()
@@ -579,6 +624,11 @@ impl App {
                     }
                     // edits made while the full sheet was still loading
                     editing::refresh_sheet(doc, idx);
+                    if let Some(v) = &doc.sheets[idx]
+                        && self.fonts.extend_for_sheet(&v.sheet)
+                    {
+                        install_fonts(ctx, &self.fonts);
+                    }
                     self.search.dirty = true;
                 }
                 LoadMsg::Formulas { idx, map } => {
@@ -4431,5 +4481,60 @@ mod tests {
             app.active_view()
                 .is_some_and(|v| v.sheet.style(0, 0).align.is_none())
         });
+    }
+
+    #[test]
+    fn fallback_font_renders_symbols_instead_of_tofu_in_grid_and_pdf() {
+        let symbols_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../ferrosheet-core/tests/fixtures/symbols.xlsx");
+        let mut h = open(symbols_path);
+
+        // Select B2 ("Standard → Extended") so it shows in both the grid and the formula bar,
+        // and step once in both light and dark themes.
+        select(&mut h, 1, 1);
+        for theme in [egui::Theme::Light, egui::Theme::Dark] {
+            h.ctx.set_theme(theme);
+            h.step();
+            assert_eq!(
+                h.state_mut().active_view().unwrap().sheet.display(1, 1),
+                "Standard → Extended"
+            );
+        }
+
+        // Verify that egui lays out '→' and all required symbol groups using a real glyph
+        // from the fallback chain rather than the replacement/tofu glyph.
+        assert_eq!(
+            h.state().fonts.faces()[1].name,
+            ferrosheet_core::FALLBACK_FONT_NAME
+        );
+        let required = "←→↑↓↔⇒≤≥≠≈∑√∞±✓✗★☎©®™€£¥§─│┌■●▲";
+        h.ctx.fonts_mut(|f| {
+            let font_id = egui::FontId::proportional(13.0);
+            for ch in required.chars() {
+                let g = f.layout_no_wrap(ch.to_string(), font_id.clone(), egui::Color32::BLACK);
+                let glyph = &g.rows[0].glyphs[0];
+                assert_eq!(glyph.chr, ch);
+                assert!(
+                    glyph.size().x > 0.0 && glyph.uv_rect.size.x > 0.0,
+                    "character {ch:?} (U+{:04X}) had an empty glyph",
+                    ch as u32
+                );
+            }
+        });
+
+        // Exporting the symbols sheet to PDF succeeds.
+        let out = std::env::temp_dir().join("ferrosheet-symbols-test.pdf");
+        let _ = std::fs::remove_file(&out);
+        let ctx = h.ctx.clone();
+        h.state_mut().export_pdf(&ctx, out.clone(), false);
+        settle(&mut h, |app| !app.pdf_busy());
+        assert!(
+            h.state().error.is_none(),
+            "PDF export failed: {:?}",
+            h.state().error
+        );
+        let pdf = std::fs::read(&out).unwrap();
+        assert!(pdf.starts_with(b"%PDF-"));
+        let _ = std::fs::remove_file(&out);
     }
 }

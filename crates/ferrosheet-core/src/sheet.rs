@@ -132,6 +132,21 @@ impl Sheet {
         }
     }
 
+    /// Non-ASCII characters present in the sheet's text cells, formatted values and name.
+    /// Used to check whether extra system fallback fonts need to be loaded.
+    pub(crate) fn non_ascii_chars(&self) -> impl Iterator<Item = char> + '_ {
+        let from_cells = self.cells.iter().filter_map(|v| match v {
+            CellValue::Text(s) => Some(s.as_ref()),
+            _ => None,
+        });
+        let from_formatted = self.formatted.values().map(Box::as_ref);
+        std::iter::once(self.name.as_str())
+            .chain(from_cells)
+            .chain(from_formatted)
+            .flat_map(|s| s.chars())
+            .filter(|c| !c.is_ascii())
+    }
+
     pub fn style(&self, r: u32, c: u32) -> CellStyle {
         if let Some(s) = self.styles.get(&(r, c)) {
             return *s;

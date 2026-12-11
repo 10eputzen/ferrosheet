@@ -14,8 +14,6 @@ rfd = "0.18"
 # Only for the screenshot feature.
 image = { version = "0.25", optional = true, default-features = false, features = ["png"] }
 sys-locale = "0.3.2"
-# The font egui already ships, embedded into exported PDFs.
-epaint_default_fonts = "0.37"
 ed25519-compact = { version = "2.6.1", default-features = false }
 tempfile = "3.27"
 

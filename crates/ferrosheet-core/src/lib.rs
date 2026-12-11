@@ -4,6 +4,7 @@
 mod csv;
 mod edit;
 mod filter;
+mod fonts;
 mod formula;
 mod frozen;
 mod layout;
@@ -25,6 +26,10 @@ mod xlsx_filter;
 pub use csv::{Encoding, TextFormat, write as write_csv};
 pub use edit::{CellUpdate, EditSession, Fill, LineChange, Lines, NumberFormat, StyleChange};
 pub use filter::AutoFilter;
+pub use fonts::{
+    FALLBACK_FONT, FALLBACK_FONT_NAME, FontBytes, FontChain, FontFace, PRIMARY_FONT,
+    PRIMARY_FONT_NAME,
+};
 pub use formula::{
     FormulaRef, accepts_ref, find_refs, is_name, parse_reference, ref_slot, ref_text, resolve_name,
     splice,

@@ -177,4 +177,5 @@ cargo test --workspace
 ## License
 
 Licensed under either of [Apache License 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT) at
-your option. Test fixtures `date.*` come from the calamine test suite (MIT).
+your option. Test fixtures `date.*` come from the calamine test suite (MIT). Embedded fallback
+fonts and their licenses are listed in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).

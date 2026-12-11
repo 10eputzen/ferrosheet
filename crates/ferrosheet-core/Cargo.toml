@@ -28,7 +28,10 @@ cfb = "0.17"
 krilla = { version = "0.8", default-features = false, features = ["simple-text"] }
 # Text widths for aligning text in cells (already a dependency of krilla).
 skrifa = "0.44"
+# Primary UI/PDF font (raw byte slices, no UI dependencies).
+epaint_default_fonts = "0.37"
+# Lazy lookup of system fallback fonts (CJK, Arabic, Hebrew, etc.) when needed.
+fontdb = { version = "0.24", default-features = false, features = ["std", "fs", "fontconfig"] }
 
 [dev-dependencies]
-epaint_default_fonts = "0.37"
 rust_xlsxwriter = "0.104"
