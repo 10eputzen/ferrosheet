@@ -27,17 +27,22 @@ pub fn write_pdf(pages: &[Page], fonts: &[FontFace], title: &str) -> Result<Vec<
     let font_set = FontSet::new(fonts).ok_or("unusable font")?;
     let mut doc = Document::new();
     doc.set_metadata(Metadata::new().title(title.to_owned()));
-    let settings = PageSettings::from_wh(A4.0, A4.1).ok_or("bad page size")?;
     let total = pages.len();
     for (i, page) in pages.iter().enumerate() {
-        let mut p = doc.start_page_with(settings.clone());
+        let (w, h) = if page.size.0 > 0.0 && page.size.1 > 0.0 {
+            page.size
+        } else {
+            A4
+        };
+        let settings = PageSettings::from_wh(w, h).ok_or("bad page size")?;
+        let mut p = doc.start_page_with(settings);
         let mut s = p.surface();
         draw_page(&mut s, page, &font_set);
         // page number centred in the bottom margin
         let footer = format!("{} / {total}", i + 1);
-        let w = font_set.width(&footer, FOOTER_SIZE);
-        let x = (A4.0 - w) / 2.0;
-        let y = A4.1 - 28.0;
+        let fw = font_set.width(&footer, FOOTER_SIZE);
+        let x = (w - fw) / 2.0;
+        let y = h - 28.0;
         s.set_fill(Some(fill([96, 96, 96])));
         draw_line(&mut s, &font_set, &footer, x, y, FOOTER_SIZE);
         s.finish();

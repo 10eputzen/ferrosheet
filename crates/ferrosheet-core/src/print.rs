@@ -16,6 +16,75 @@ pub const DEFAULT_SIZE: f32 = 11.0;
 pub const MAX_PAGES: usize = 2000;
 const ERROR_COLOR: [u8; 3] = [192, 0, 0];
 
+/// How a sheet is printed, as far as the file says: paper, orientation, margins and
+/// scaling. The print area is applied by the caller, which picks the range.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PageSetup {
+    /// Paper size in points, portrait.
+    pub paper: (f32, f32),
+    pub landscape: bool,
+    /// Left, right, top and bottom margin in points.
+    pub margins: [f32; 4],
+    /// Zoom, 1.0 = 100 %.
+    pub scale: f32,
+    /// Shrink to this many pages wide and tall; 0 = as many as needed. Wins over `scale`.
+    pub fit: Option<(u32, u32)>,
+}
+
+impl Default for PageSetup {
+    fn default() -> Self {
+        PageSetup {
+            paper: A4,
+            landscape: false,
+            margins: [MARGIN_X, MARGIN_X, MARGIN_Y, MARGIN_Y],
+            scale: 1.0,
+            fit: None,
+        }
+    }
+}
+
+impl PageSetup {
+    /// Page width and height in points, after orientation.
+    pub fn size(&self) -> (f32, f32) {
+        let (w, h) = self.paper;
+        if self.landscape { (h, w) } else { (w, h) }
+    }
+
+    /// Room for cells on a page in points, never below 72 pt (one inch) per side.
+    fn room(&self) -> (f32, f32) {
+        let (w, h) = self.size();
+        let [l, r, t, b] = self.margins;
+        ((w - l - r).max(72.0), (h - t - b).max(72.0))
+    }
+
+    /// The zoom that fits columns of total width `total_w` and rows of `total_h`.
+    fn zoom(&self, total_w: f32, total_h: f32) -> f32 {
+        let (room_w, room_h) = self.room();
+        let z = match self.fit {
+            Some((wide, tall)) => {
+                let fit = |pages: u32, total: f32, room: f32| {
+                    if pages == 0 || total <= 0.0 {
+                        1.0
+                    } else {
+                        room * pages as f32 / total
+                    }
+                };
+                // like Excel, fitting only ever shrinks
+                fit(wide, total_w, room_w)
+                    .min(fit(tall, total_h, room_h))
+                    .min(1.0)
+            }
+            None => self.scale,
+        };
+        // Excel allows 10 % to 400 %
+        if z.is_finite() {
+            z.clamp(0.1, 4.0)
+        } else {
+            1.0
+        }
+    }
+}
+
 /// A rectangle on the page in points, y downwards.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Rect {
@@ -57,6 +126,8 @@ pub struct Page {
     pub cols: Range<u32>,
     /// Where the cells go; everything below is clipped to it.
     pub area: Rect,
+    /// Page width and height in points.
+    pub size: (f32, f32),
     pub fills: Vec<(Rect, [u8; 3])>,
     /// Grid lines around cells and merged ranges.
     pub frames: Vec<Rect>,
@@ -67,7 +138,8 @@ pub struct Page {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TooManyPages(pub usize);
 
-/// Lays out the cells from `first` to `last` (inclusive) on A4 portrait pages.
+/// Lays out the cells from `first` to `last` (inclusive) on pages as the sheet's
+/// [`PageSetup`] says (A4 portrait when the file says nothing).
 /// `widths` and `heights` give the size of each column and row of the range in points.
 /// Pages go left to right, then top to bottom. A column or row bigger than a page is
 /// cut to the page.
@@ -78,8 +150,7 @@ pub fn paginate(
     widths: &[f32],
     heights: &[f32],
 ) -> Result<Vec<Page>, TooManyPages> {
-    let (page_w, page_h) = A4;
-    let (avail_w, avail_h) = (page_w - 2.0 * MARGIN_X, page_h - 2.0 * MARGIN_Y);
+    let setup = sheet.page_setup();
     let ncols = (last.col + 1).saturating_sub(first.col) as usize;
     let nrows = (last.row + 1).saturating_sub(first.row) as usize;
     let size = |sizes: &[f32], i: usize, avail: f32| {
@@ -90,6 +161,11 @@ pub fn paginate(
             0.0
         }
     };
+    let total = |sizes: &[f32], n: usize| (0..n).map(|i| size(sizes, i, f32::MAX)).sum();
+    let zoom = setup.zoom(total(widths, ncols), total(heights, nrows));
+    // lay out unscaled: the room on a page grows as the zoom shrinks
+    let (room_w, room_h) = setup.room();
+    let (avail_w, avail_h) = (room_w / zoom, room_h / zoom);
     let widths: Vec<f32> = (0..ncols).map(|i| size(widths, i, avail_w)).collect();
     let heights: Vec<f32> = (0..nrows).map(|i| size(heights, i, avail_h)).collect();
     let col_bands = bands(&widths, avail_w);
@@ -111,6 +187,9 @@ pub fn paginate(
                 xs: &xs,
                 ys: &ys,
                 start: (xs[cb.start], ys[rb.start]),
+                origin: (setup.margins[0], setup.margins[2]),
+                zoom,
+                size: setup.size(),
                 rows: rb.start as u32 + first.row..rb.end as u32 + first.row,
                 cols: cb.start as u32 + first.col..cb.end as u32 + first.col,
             }
@@ -162,6 +241,10 @@ struct Band<'a> {
     ys: &'a [f32],
     /// Offset of the page's first column and row from the start of the range.
     start: (f32, f32),
+    /// Top left corner of the cells on the page (left and top margin).
+    origin: (f32, f32),
+    zoom: f32,
+    size: (f32, f32),
     rows: Range<u32>,
     cols: Range<u32>,
 }
@@ -177,11 +260,12 @@ impl Band<'_> {
             (a.row - self.first.row) as usize,
             (b.row - self.first.row) as usize,
         );
+        let z = self.zoom;
         Rect {
-            x: MARGIN_X + (self.xs[c0] - self.start.0),
-            y: MARGIN_Y + (self.ys[r0] - self.start.1),
-            w: self.xs[c1 + 1] - self.xs[c0],
-            h: self.ys[r1 + 1] - self.ys[r0],
+            x: self.origin.0 + (self.xs[c0] - self.start.0) * z,
+            y: self.origin.1 + (self.ys[r0] - self.start.1) * z,
+            w: (self.xs[c1 + 1] - self.xs[c0]) * z,
+            h: (self.ys[r1 + 1] - self.ys[r0]) * z,
         }
     }
 
@@ -193,6 +277,7 @@ impl Band<'_> {
             rows: self.rows.clone(),
             cols: self.cols.clone(),
             area: self.rect(tl, br),
+            size: self.size,
             ..Default::default()
         };
         // merged ranges touching this page, cut to the printed range
@@ -259,7 +344,7 @@ impl Band<'_> {
             return;
         }
         let value = sheet.value(at.row, at.col);
-        let size = style.size.map_or(DEFAULT_SIZE, |t| f32::from(t) / 10.0);
+        let size = style.size.map_or(DEFAULT_SIZE, |t| f32::from(t) / 10.0) * self.zoom;
         // like the grid: all lines when the cell is tall enough, else the first
         let line_h = size * 1.25;
         let lines: Vec<String> = if rect.h >= 2.0 * line_h {
@@ -559,5 +644,55 @@ mod tests {
         assert_eq!(lines, ["0", "2"]);
         assert_eq!(p.frames.len(), 2);
         assert_eq!(p.frames[1].y, p.frames[0].y + 15.0);
+    }
+
+    #[test]
+    fn landscape_margins_and_zoom_come_from_the_setup() {
+        let setup = PageSetup {
+            landscape: true,
+            margins: [20.0, 30.0, 40.0, 50.0],
+            scale: 0.5,
+            ..Default::default()
+        };
+        let s = sheet(2, 2).with_page_setup(setup);
+        let (a, b) = all(&s);
+        let p = &paginate(&s, a, b, &[100.0; 2], &[20.0; 2]).unwrap()[0];
+        assert_eq!(p.size, (A4.1, A4.0));
+        assert_eq!(
+            p.area,
+            Rect {
+                x: 20.0,
+                y: 40.0,
+                w: 100.0,
+                h: 20.0
+            }
+        );
+        assert_eq!(p.texts[0].size, DEFAULT_SIZE * 0.5);
+        assert_eq!(p.texts[1].rect.x, 70.0);
+    }
+
+    #[test]
+    fn fit_to_one_page_wide_shrinks_but_never_grows() {
+        let fit = |wide, tall| PageSetup {
+            fit: Some((wide, tall)),
+            ..Default::default()
+        };
+        let room = A4.0 - 2.0 * MARGIN_X;
+        let s = sheet(3, 10).with_page_setup(fit(1, 0));
+        let (a, b) = all(&s);
+        let pages = paginate(&s, a, b, &[room / 5.0; 10], &[15.0; 3]).unwrap();
+        assert_eq!(pages.len(), 1);
+        assert!((pages[0].area.w - room).abs() < 0.01);
+        // a small range stays at 100 %
+        let s = sheet(2, 2).with_page_setup(fit(1, 1));
+        let p = &paginate(&s, a, CellPos::new(1, 1), &[50.0; 2], &[15.0; 2]).unwrap()[0];
+        assert_eq!(p.area.w, 100.0);
+        // zoom is kept within Excel's 10 % to 400 %
+        assert_eq!(fit(1, 1).zoom(1e9, 1.0), 0.1);
+        let big = PageSetup {
+            scale: 9.0,
+            ..Default::default()
+        };
+        assert_eq!(big.zoom(1.0, 1.0), 4.0);
     }
 }

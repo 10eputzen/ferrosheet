@@ -73,6 +73,10 @@ pub struct Sheet {
     layout: Layout,
     /// The AutoFilter the file stores for this sheet.
     filter: Option<crate::AutoFilter>,
+    /// Paper, margins and scaling the file sets for printing.
+    page_setup: crate::PageSetup,
+    /// The print area the file defines for this sheet.
+    print_area: Option<(CellPos, CellPos)>,
     /// Lower-cased display text, built on first search.
     lower: OnceLock<Vec<Box<str>>>,
 }
@@ -182,6 +186,27 @@ impl Sheet {
     pub(crate) fn with_filter(mut self, filter: Option<crate::AutoFilter>) -> Sheet {
         self.filter = filter;
         self
+    }
+
+    pub(crate) fn with_page_setup(mut self, setup: crate::PageSetup) -> Sheet {
+        self.page_setup = setup;
+        self
+    }
+
+    /// The sheet with `area` as its print area.
+    pub fn with_print_area(mut self, area: Option<(CellPos, CellPos)>) -> Sheet {
+        self.print_area = area;
+        self
+    }
+
+    /// How the file wants the sheet printed (xlsx only; A4 portrait otherwise).
+    pub fn page_setup(&self) -> &crate::PageSetup {
+        &self.page_setup
+    }
+
+    /// The print area the file defines for this sheet, if any.
+    pub fn print_area(&self) -> Option<(CellPos, CellPos)> {
+        self.print_area
     }
 
     /// The AutoFilter the file stores for this sheet (xlsx only).

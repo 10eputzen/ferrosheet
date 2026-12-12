@@ -133,6 +133,8 @@ pub(crate) struct XlsxExtras {
     pub layout: Layout,
     /// The sheet's AutoFilter (only when the whole part was read).
     pub filter: Option<crate::AutoFilter>,
+    /// Paper, margins and scaling (only when the whole part was read).
+    pub page_setup: crate::PageSetup,
 }
 
 /// Merged ranges, column widths and row heights of sheet `idx` of an `.xlsx`, found by
@@ -152,11 +154,12 @@ pub(crate) fn xlsx_extras(path: &std::path::Path, idx: usize, limit: Option<usiz
         return out;
     };
     let tag = regex::bytes::Regex::new(
-        r"<(?:\w+:)?(?:mergeCell|row|col|sheetFormatPr)\s[^>]*>|</?(?:\w+:)?(?:autoFilter|filterColumn|filters|filter|customFilters|top10|dynamicFilter|colorFilter|iconFilter|dateGroupItem)\b[^>]*>",
+        r"<(?:\w+:)?(?:mergeCell|row|col|sheetFormatPr|pageSetup|pageMargins|pageSetUpPr)\s[^>]*>|</?(?:\w+:)?(?:autoFilter|filterColumn|filters|filter|customFilters|top10|dynamicFilter|colorFilter|iconFilter|dateGroupItem)\b[^>]*>",
     )
     .expect("valid regex");
     let mut sizes = XlsxSizes::default();
     let mut filter = crate::xlsx_filter::FilterScan::default();
+    let mut print = PrintScan::default();
     let mut read = 0;
     let mut buf: Vec<u8> = Vec::with_capacity(1 << 20);
     let mut chunk = vec![0u8; 1 << 20];
@@ -178,6 +181,8 @@ pub(crate) fn xlsx_extras(path: &std::path::Path, idx: usize, limit: Option<usiz
                 let name = name.rsplit(':').next().unwrap_or(name);
                 if crate::xlsx_filter::TAGS.contains(&name) {
                     filter.tag(t, name);
+                } else if PrintScan::TAGS.contains(&name) {
+                    print.tag(t, name);
                 } else {
                     sizes.tag(t, &mut out.merges);
                 }
@@ -194,8 +199,98 @@ pub(crate) fn xlsx_extras(path: &std::path::Path, idx: usize, limit: Option<usiz
     out.layout = sizes.layout.finish();
     if limit.is_none() {
         out.filter = filter.finish();
+        out.page_setup = print.finish();
     }
     out
+}
+
+/// Print settings of a sheet part: `pageSetUpPr` (fit to page on/off), `pageMargins`
+/// and `pageSetup`.
+#[derive(Default)]
+struct PrintScan {
+    fit_to_page: bool,
+    margins: Option<[f32; 4]>,
+    paper: Option<(f32, f32)>,
+    landscape: bool,
+    scale: Option<f32>,
+    fit: (u32, u32),
+    seen_setup: bool,
+}
+
+impl PrintScan {
+    const TAGS: &[&str] = &["pageSetup", "pageMargins", "pageSetUpPr"];
+
+    fn tag(&mut self, t: &str, name: &str) {
+        use crate::frozen::attr;
+        let num = |n: &str| {
+            attr(t, n)
+                .and_then(|v| v.trim().parse::<f32>().ok())
+                .filter(|v| v.is_finite() && *v >= 0.0)
+        };
+        match name {
+            "pageSetUpPr" => {
+                self.fit_to_page = attr(t, "fitToPage").is_some_and(|v| v == "1" || v == "true");
+            }
+            "pageMargins" => {
+                // inches; Excel's "normal" margins when one is missing
+                let m = |n: &str, d: f64| {
+                    let v = attr(t, n)
+                        .and_then(|v| v.trim().parse::<f64>().ok())
+                        .filter(|v| v.is_finite() && *v >= 0.0);
+                    (v.map_or(d, |v| v.min(20.0)) * 72.0) as f32
+                };
+                self.margins = Some([
+                    m("left", 0.7),
+                    m("right", 0.7),
+                    m("top", 0.75),
+                    m("bottom", 0.75),
+                ]);
+            }
+            _ => {
+                // the first pageSetup is the sheet's; later ones belong to custom views
+                if self.seen_setup {
+                    return;
+                }
+                self.seen_setup = true;
+                self.paper = num("paperSize").and_then(|n| paper(n as u32));
+                self.landscape = attr(t, "orientation").is_some_and(|v| v == "landscape");
+                self.scale = num("scale").map(|p| p / 100.0);
+                let pages = |n: &str| num(n).map_or(1, |v| v.min(32767.0) as u32);
+                self.fit = (pages("fitToWidth"), pages("fitToHeight"));
+            }
+        }
+    }
+
+    fn finish(self) -> crate::PageSetup {
+        let mut out = crate::PageSetup::default();
+        if let Some(p) = self.paper {
+            out.paper = p;
+        }
+        if let Some(m) = self.margins {
+            out.margins = m;
+        }
+        out.landscape = self.landscape;
+        if let Some(s) = self.scale {
+            out.scale = s;
+        }
+        if self.fit_to_page {
+            out.fit = Some(self.fit);
+        }
+        out
+    }
+}
+
+/// Portrait size in points of the common `paperSize` codes of SpreadsheetML.
+fn paper(code: u32) -> Option<(f32, f32)> {
+    Some(match code {
+        1 => (612.0, 792.0),    // Letter
+        5 => (612.0, 1008.0),   // Legal
+        8 => (841.89, 1190.55), // A3
+        9 => crate::A4,         // A4
+        11 => (419.53, 595.28), // A5
+        13 => (515.91, 728.5),  // B5 (JIS)
+        _ => return None,
+    })
 }
 
 /// Column widths and row heights collected from the tags of a sheet part.

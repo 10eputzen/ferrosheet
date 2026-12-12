@@ -1,5 +1,6 @@
-//! File → Export as PDF and Print: the current sheet or selection as A4 pages. Printing
-//! opens the PDF in the system's viewer, which brings the printer dialog.
+//! File → Export as PDF and Print: the current sheet or selection on pages set up as the
+//! file says (A4 portrait by default). Printing opens the PDF in the system's viewer,
+//! which brings the printer dialog.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError};
@@ -146,7 +147,7 @@ impl App {
 }
 
 /// What gets printed: a selection of several cells within the sheet, otherwise the
-/// whole used range. `None` for an empty sheet.
+/// file's print area, otherwise the whole used range. `None` for an empty sheet.
 fn print_range(sheet: &Sheet, sel: &Selection) -> Option<(CellPos, CellPos)> {
     if sheet.rows == 0 || sheet.cols == 0 {
         return None;
@@ -156,6 +157,14 @@ fn print_range(sheet: &Sheet, sel: &Selection) -> Option<(CellPos, CellPos)> {
     if sel.cell_count() > 1 && tl.row <= last.row && tl.col <= last.col {
         let br = CellPos::new(br.row.min(last.row), br.col.min(last.col));
         return Some((tl, br));
+    }
+    // the file's print area, cut to the sheet
+    if let Some((a, b)) = sheet.print_area()
+        && a.row <= last.row
+        && a.col <= last.col
+    {
+        let br = CellPos::new(b.row.min(last.row), b.col.min(last.col));
+        return Some((a, br));
     }
     Some((CellPos::new(0, 0), last))
 }
@@ -365,5 +374,19 @@ mod tests {
             print_range(&Sheet::empty("E".into()), &sel((0, 0), (2, 2))),
             None
         );
+        // without a selection, the file's print area, cut to the used range
+        let area = s
+            .clone()
+            .with_print_area(Some((CellPos::new(2, 1), CellPos::new(40, 3))));
+        assert_eq!(
+            print_range(&area, &sel((0, 0), (0, 0))),
+            Some((CellPos::new(2, 1), CellPos::new(9, 3)))
+        );
+        assert_eq!(
+            print_range(&area, &sel((1, 1), (2, 2))),
+            Some((CellPos::new(1, 1), CellPos::new(2, 2)))
+        );
+        let outside = s.with_print_area(Some((CellPos::new(50, 0), CellPos::new(60, 1))));
+        assert_eq!(print_range(&outside, &sel((0, 0), (0, 0))), all);
     }
 }
