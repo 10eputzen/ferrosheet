@@ -38,7 +38,7 @@ pub use frozen::frozen_panes;
 pub use layout::Layout;
 pub use losses::{Loss, save_losses};
 pub use pdf::write_pdf;
-pub use print::{A4, DEFAULT_SIZE, MAX_PAGES, Page, Rect, Text, TooManyPages, paginate};
+pub use print::{A4, DEFAULT_SIZE, MAX_PAGES, Page, PageSetup, Rect, Text, TooManyPages, paginate};
 pub use search::{Query, find_all};
 pub use selection::{CellPos, CopyFormat, Selection, copy_text, copy_text_visible};
 pub use sheet::{CellStyle, HAlign, Sheet, Summary};

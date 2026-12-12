@@ -52,9 +52,10 @@ question was: why not port that small piece to Rust?
 - Freeze the top row, the first column or everything above and left of the cursor
   (*View → Freeze panes*); frozen panes stored in an xlsx are shown that way when it opens
 - Resize columns and rows by dragging, double-click an edge to fit the content
-- Export the sheet or the selection as a PDF on A4 pages, with the column widths, fills,
-  fonts and grid lines of the screen (*File → Export as PDF*); Ctrl+P opens that PDF in the
-  system's viewer for printing
+- Export the sheet or the selection as a PDF, with the column widths, fills, fonts and
+  grid lines of the screen (*File → Export as PDF*); Ctrl+P opens that PDF in the system's
+  viewer for printing. Paper size, orientation, margins, scaling and print area come from
+  the `.xlsx` file, otherwise A4 portrait
 - Every command, sheet and recent file a few keystrokes away: Ctrl+Shift+P opens a
   searchable list with the shortcut of each command
 - Light and dark mode, following the system

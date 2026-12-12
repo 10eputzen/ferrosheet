@@ -172,6 +172,35 @@ impl Workbook {
         idx: usize,
         preview: impl FnOnce(Sheet),
     ) -> Result<Sheet, LoadError> {
+        let area = self.print_area(&self.sheet_name(idx)?);
+        self.read_sheet(idx, preview)
+            .map(|sheet| sheet.with_print_area(area))
+    }
+
+    /// The print area the file defines for the sheet `name`: the first range of its
+    /// `Print_Area` name (Excel prints further ranges on pages of their own).
+    fn print_area(&self, name: &str) -> Option<(crate::CellPos, crate::CellPos)> {
+        let Inner::Calamine(inner) = &self.inner else {
+            return None;
+        };
+        inner
+            .defined_names()
+            .iter()
+            .filter(|(n, _)| {
+                let n = n.strip_prefix("_xlnm.").unwrap_or(n);
+                n.eq_ignore_ascii_case("Print_Area")
+            })
+            .find_map(|(_, formula)| {
+                let f = formula.trim().trim_start_matches('=');
+                let (sheet, a, b) = crate::parse_reference(f)
+                    .or_else(|| crate::parse_reference(f.split(',').next()?))?;
+                sheet
+                    .is_some_and(|s| s.to_lowercase() == name.to_lowercase())
+                    .then_some((a, b))
+            })
+    }
+
+    fn read_sheet(&mut self, idx: usize, preview: impl FnOnce(Sheet)) -> Result<Sheet, LoadError> {
         let name = self.sheet_name(idx)?;
         let locale = self.locale;
         let path = &self.path;
@@ -192,7 +221,8 @@ impl Workbook {
                 Ok(sheet
                     .with_file_styles(file_styles, extras.merges)
                     .with_layout(extras.layout)
-                    .with_filter(extras.filter))
+                    .with_filter(extras.filter)
+                    .with_page_setup(extras.page_setup))
             }
             Sheets::Xlsb(xlsb) => {
                 let grid = guard(|| {
