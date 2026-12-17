@@ -9,7 +9,7 @@ authors.workspace = true
 
 [dependencies]
 ferrosheet-core.workspace = true
-eframe = { version = "0.37", default-features = false, features = ["clipboard", "default_fonts", "glow", "wayland", "x11"] }
+eframe = { version = "0.38", default-features = false, features = ["clipboard", "default_fonts", "glow", "wayland", "x11"] }
 rfd = "0.18"
 # Only for the screenshot feature.
 image = { version = "0.25", optional = true, default-features = false, features = ["png"] }
@@ -19,14 +19,14 @@ tempfile = "3.27"
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.56"
-windows-sys = { version = "0.61", features = ["Win32_UI_Shell"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [features]
 # Saves a screenshot when FERROSHEET_SCREENSHOT is set (docs and visual checks).
 screenshot = ["dep:image"]
 
 [dev-dependencies]
-egui_kittest = { version = "0.37", features = ["eframe"] }
+egui_kittest = { version = "0.38", features = ["eframe"] }
 rust_xlsxwriter = "0.105"
 
 # Puts the icon into the exe, for Explorer, Start menu, taskbar and associated files.
