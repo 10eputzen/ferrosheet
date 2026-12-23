@@ -2,11 +2,12 @@
 //! Each fixture is truncated and corrupted in many deterministic ways; opening and
 //! loading every sheet (values and formulas) must return `Ok` or `Err` without panicking.
 
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
-use ferrosheet_core::{Locale, Workbook};
+use ferrosheet_core::{EditSession, Lines, Locale, Workbook};
 
-const FIXTURES: [&str; 10] = [
+const FIXTURES: [&str; 11] = [
     "date.xls",
     "date.xlsb",
     "date.ods",
@@ -16,6 +17,7 @@ const FIXTURES: [&str; 10] = [
     "formats.xls",
     "layout.xlsb",
     "native.ods",
+    "pivot.xlsx",
     "symbols.xlsx",
 ];
 
@@ -99,4 +101,62 @@ fn wrong_extension_never_panics() {
         load_all(bytes, ext, &format!("wrong-{ext}"));
     }
     load_all(b"Name;Wert\nA;1\n", "xlsx", "csv-as-xlsx");
+}
+
+/// The parts of a package, unpacked.
+fn parts(name: &str) -> Vec<(String, Vec<u8>)> {
+    let mut zip = zip::ZipArchive::new(std::fs::File::open(fixture(name)).unwrap()).unwrap();
+    (0..zip.len())
+        .map(|i| {
+            let mut part = zip.by_index(i).unwrap();
+            let mut bytes = Vec::new();
+            part.read_to_end(&mut bytes).unwrap();
+            (part.name().unwrap().into_owned(), bytes)
+        })
+        .collect()
+}
+
+/// Damage inside the parts that saving copies: the zip itself is fine, so it gets that far.
+#[test]
+fn issue_6_damaged_parts_never_panic_while_saving() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("robustness");
+    std::fs::create_dir_all(&dir).unwrap();
+    let (path, out) = (dir.join("part.xlsx"), dir.join("part-out.xlsx"));
+    let mut rng = Lcg(0x5EED);
+    for name in ["pivot.xlsx", "comments.xlsx"] {
+        let parts = parts(name);
+        let kept = |n: &str| {
+            ["drawing", "chart", "pivot", "omment", "_rels/sheet"]
+                .iter()
+                .any(|k| n.contains(k))
+        };
+        let targets: Vec<usize> = (0..parts.len()).filter(|&i| kept(&parts[i].0)).collect();
+        assert!(!targets.is_empty());
+        for target in targets {
+            for _ in 0..12 {
+                let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+                for (i, (name, bytes)) in parts.iter().enumerate() {
+                    let mut bytes = bytes.clone();
+                    if i == target {
+                        for _ in 0..(1 + rng.next() % 4) {
+                            let at = (rng.next() as usize) % bytes.len();
+                            // mostly characters that matter in these files
+                            bytes[at] = b"<>\"/09-:! \xff"[(rng.next() as usize) % 11];
+                        }
+                    }
+                    zip.start_file(name.as_str(), zip::write::SimpleFileOptions::default())
+                        .unwrap();
+                    zip.write_all(&bytes).unwrap();
+                }
+                zip.finish().unwrap();
+                let Ok(mut s) = EditSession::open_xlsx(&path, Locale::Invariant) else {
+                    continue;
+                };
+                let _ = s.insert_lines(0, Lines::Rows, 1, 1);
+                let _ = s.delete_lines(0, Lines::Cols, 0, 1);
+                let _ = s.losses(&[]);
+                let _ = s.save_xlsx(&out, &[]);
+            }
+        }
+    }
 }

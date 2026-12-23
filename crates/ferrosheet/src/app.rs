@@ -3361,7 +3361,7 @@ mod tests {
     fn file_losses(path: &Path) -> Vec<ferrosheet_core::Loss> {
         ferrosheet_core::EditSession::open_xlsx(path, Locale::Invariant)
             .unwrap()
-            .losses()
+            .losses(&[])
     }
 
     fn edit_a1(h: &mut Harness<'_, App>, n: f64) {

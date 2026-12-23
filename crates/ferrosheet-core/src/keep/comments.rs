@@ -4,7 +4,7 @@
 use crate::edit::Move;
 
 use super::shift::cell;
-use super::xml::{self, Node};
+use super::xml::{self, Node, document};
 
 /// The texts of the notes (`comments`) or threads (`ThreadedComments`) in `text` at the
 /// cells they belong to now. `None` when the part cannot be read.
@@ -111,12 +111,6 @@ fn anchor(text: &str, rows: i64, cols: i64) -> Option<String> {
         c1.saturating_add(cols),
         r1.saturating_add(rows)
     ))
-}
-
-fn document(root: &Node) -> String {
-    let mut out = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n");
-    root.write(&mut out);
-    out
 }
 
 #[cfg(test)]

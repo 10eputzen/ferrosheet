@@ -47,8 +47,9 @@ question was: why not port that small piece to Rust?
   a matching frame in the grid
 - Save xlsx and csv in place (csv keeps its delimiter, encoding and decimal separator);
   xls, xlsb and ods are saved as a new `.xlsx`. An xlsx keeps values, formulas, its
-  formatting, filters, drop-down lists, comments and page setup; tables and charts are not
-  saved yet, and ferrosheet warns before overwriting a file that has them
+  formatting, filters, drop-down lists, comments, page setup, tables, charts, pictures and
+  pivot tables, and they move along with inserted and deleted rows and columns. If one of
+  them cannot be kept, ferrosheet names it before overwriting the file
 - Freeze the top row, the first column or everything above and left of the cursor
   (*View → Freeze panes*); frozen panes stored in an xlsx are shown that way when it opens
 - Resize columns and rows by dragging, double-click an edge to fit the content

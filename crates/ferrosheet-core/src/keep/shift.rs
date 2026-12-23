@@ -66,6 +66,23 @@ pub(super) fn line(changes: &[LineChange], lines: Lines, n: u32) -> Option<u32> 
     span(changes, lines, n, n).map(|(n, _)| n)
 }
 
+/// Where line `n` is after `changes`, or the line that took its place when it was deleted,
+/// and whether it was.
+pub(super) fn line_or_next(changes: &[LineChange], lines: Lines, n: u32) -> (u32, bool) {
+    let of = changes.iter().filter(|c| c.lines == lines);
+    of.fold((n, false), |(n, gone), c| {
+        if n < c.at {
+            (n, gone)
+        } else if c.insert {
+            (n.saturating_add(c.count), gone)
+        } else if n - c.at < c.count {
+            (c.at, true)
+        } else {
+            (n - c.count, gone)
+        }
+    })
+}
+
 /// The lines `lo..=hi` after `changes`; `None` when none is left.
 fn span(changes: &[LineChange], lines: Lines, lo: u32, hi: u32) -> Option<(u32, u32)> {
     let max = match lines {
@@ -173,8 +190,16 @@ impl Area {
         (len == text.len()).then_some(area)
     }
 
+    /// Bottom-right cell (row, column).
+    pub fn last(&self) -> (u32, u32) {
+        (
+            self.rows.map_or(MAX_ROW - 1, |r| r.1.0),
+            self.cols.map_or(MAX_COL - 1, |c| c.1.0),
+        )
+    }
+
     /// Top-left cell (row, column).
-    fn first(&self) -> (u32, u32) {
+    pub fn first(&self) -> (u32, u32) {
         (
             self.rows.map_or(0, |r| r.0.0),
             self.cols.map_or(0, |c| c.0.0),
