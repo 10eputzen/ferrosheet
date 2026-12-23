@@ -79,7 +79,7 @@ impl Loader {
                     continue;
                 }
                 loaded[idx] = true;
-                match wb.load_sheet_with_preview(idx, |p| {
+                let sheet = match wb.load_sheet_with_preview(idx, |p| {
                     send(LoadMsg::Sheet {
                         idx,
                         sheet: Arc::new(p),
@@ -94,6 +94,7 @@ impl Loader {
                         // The sheet is already on screen; meanwhile build the search
                         // index so the first search is instant.
                         sheet.prepare_search();
+                        sheet
                     }
                     Err(e) => {
                         send(LoadMsg::Error {
@@ -102,10 +103,16 @@ impl Loader {
                         });
                         continue;
                     }
-                }
+                };
                 // Formulas are extra information for the formula bar; a file without
                 // readable formulas simply shows values only.
                 let map = wb.load_formulas(idx).unwrap_or_default();
+                if let Some(filled) = wb.fill_missing_results(idx, &sheet, &map) {
+                    send(LoadMsg::Sheet {
+                        idx,
+                        sheet: Arc::new(filled),
+                    });
+                }
                 send(LoadMsg::Formulas { idx, map });
             }
         });
