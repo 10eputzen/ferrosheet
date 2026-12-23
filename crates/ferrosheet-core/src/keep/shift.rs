@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use crate::column_name;
-use crate::edit::{LineChange, Lines};
+use crate::edit::{LineChange, Lines, Move};
 use crate::filter::shift_range;
 use crate::formula::{MAX_COL, MAX_ROW, is_word};
 
@@ -18,6 +18,42 @@ pub(super) struct SheetNow {
     pub name: String,
     /// Rows and columns inserted or deleted since the file was opened, in order.
     pub changes: Vec<LineChange>,
+    /// The same and the sorts in between: only cells follow these, not ranges.
+    pub moves: Vec<Move>,
+}
+
+impl SheetNow {
+    pub fn new(name: String, moves: Vec<Move>) -> SheetNow {
+        let changes = moves
+            .iter()
+            .filter_map(|m| match m {
+                Move::Lines(c) => Some(*c),
+                Move::Sorted(_) => None,
+            })
+            .collect();
+        SheetNow {
+            name,
+            changes,
+            moves,
+        }
+    }
+}
+
+/// Where the cell at (row, column) is after `moves`; `None` when it was deleted.
+pub(super) fn cell(moves: &[Move], at: (u32, u32)) -> Option<(u32, u32)> {
+    moves.iter().try_fold(at, |(row, col), m| match m {
+        Move::Lines(c) => {
+            let c = std::slice::from_ref(c);
+            Some((line(c, Lines::Rows, row)?, line(c, Lines::Cols, col)?))
+        }
+        Move::Sorted(s) => {
+            let to = row.checked_sub(s.first).and_then(|r| s.to.get(r as usize));
+            match to {
+                Some(&to) if (s.cols.0..=s.cols.1).contains(&col) => Some((s.first + to, col)),
+                _ => Some((row, col)),
+            }
+        }
+    })
 }
 
 /// The sheets of the original file: name there and state now.
@@ -345,10 +381,8 @@ mod tests {
     }
 
     fn now(name: &str, changes: &[LineChange]) -> Now {
-        Some(SheetNow {
-            name: name.into(),
-            changes: changes.into(),
-        })
+        let moves = changes.iter().copied().map(Move::Lines).collect();
+        Some(SheetNow::new(name.into(), moves))
     }
 
     #[test]

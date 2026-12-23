@@ -3343,14 +3343,16 @@ mod tests {
         });
     }
 
-    /// An .xlsx with a comment, which saving cannot keep.
-    fn with_comment(name: &str) -> PathBuf {
+    /// An .xlsx with a filter condition, which saving cannot keep.
+    fn with_condition(name: &str) -> PathBuf {
         let path = scratch_copy(name, b"");
         let mut wb = rust_xlsxwriter::Workbook::new();
         let ws = wb.add_worksheet();
         ws.write(0, 0, 1).unwrap();
-        ws.insert_note(0, 0, &rust_xlsxwriter::Note::new("note"))
-            .unwrap();
+        ws.autofilter(2, 0, 4, 0).unwrap();
+        let over_5 = rust_xlsxwriter::FilterCondition::new()
+            .add_custom_filter(rust_xlsxwriter::FilterCriteria::GreaterThan, 5);
+        ws.filter_column(0, &over_5).unwrap();
         wb.save(&path).unwrap();
         path
     }
@@ -3374,12 +3376,12 @@ mod tests {
 
     #[test]
     fn overwriting_an_xlsx_that_loses_content_warns_first() {
-        let path = with_comment("lossy.xlsx");
+        let path = with_condition("lossy.xlsx");
         let mut h = open(path.clone());
         edit_a1(&mut h, 2.0);
         h.key_press_modifiers(Modifiers::COMMAND, Key::S);
         h.run();
-        let losses = &[ferrosheet_core::Loss::Comments];
+        let losses = &[ferrosheet_core::Loss::Filter];
         h.get_by_label(&text::lossy_question("lossy.xlsx", losses));
         h.get_by_label(text::cancel()).click();
         h.run();

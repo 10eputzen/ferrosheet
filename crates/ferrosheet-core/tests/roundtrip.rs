@@ -99,6 +99,7 @@ fn saving_in_place_keeps_cell_formatting_and_layout() {
         "<conditionalFormatting sqref=\"A16\">",
         "<dataValidation type=\"list\" allowBlank=\"1\" showInputMessage=\"1\" showErrorMessage=\"1\" sqref=\"A8\"><formula1>\"a,b\"</formula1></dataValidation>",
         "<pageMargins ",
+        "<legacyDrawing r:id=\"rIdKept2\"/>",
     ] {
         assert!(sheet.contains(kept), "{kept}");
     }
@@ -114,7 +115,7 @@ fn saving_in_place_keeps_cell_formatting_and_layout() {
     assert!(book.contains("<definedName name=\"Amount\">Data!$A$4</definedName>"));
 
     // The rest is gone, which the warning before saving said.
-    for lost in ["<autoFilter", "<tablePart", "<drawing", "<legacyDrawing"] {
+    for lost in ["<autoFilter", "<tablePart", "<drawing"] {
         assert!(!sheet.contains(lost), "{lost}");
     }
     assert_eq!(losses(&path), []);
@@ -124,10 +125,7 @@ fn saving_in_place_keeps_cell_formatting_and_layout() {
 fn the_parts_saving_drops_are_found_before_saving() {
     let path = tmp("roundtrip-losses.xlsx");
     rich(&path, true);
-    assert_eq!(
-        losses(&path),
-        [Loss::Comments, Loss::Filter, Loss::Tables, Loss::Drawings]
-    );
+    assert_eq!(losses(&path), [Loss::Filter, Loss::Tables, Loss::Drawings]);
     let plain = tmp("roundtrip-plain.xlsx");
     rich(&plain, false);
     assert_eq!(losses(&plain), []);
@@ -397,4 +395,170 @@ fn issue_6_rules_do_not_move_to_a_new_sheet_with_the_same_id() {
     assert!(s.undo() && s.undo());
     s.save_xlsx(&out, &[]).unwrap();
     assert!(part(&out, "xl/worksheets/sheet2.xml").contains("<dataValidation "));
+}
+
+/// Cells and texts of the notes on the first sheet, read by another library.
+fn notes(path: &Path) -> Vec<(String, String)> {
+    let xml = part(path, "xl/comments1.xml");
+    let re =
+        regex::Regex::new(r#"(?s)<comment [^>]*ref="(\w+)".*?<t(?: [^>]*)?>(.*?)</t>"#).unwrap();
+    re.captures_iter(&xml)
+        .map(|c| (c[1].to_owned(), c[2].to_owned()))
+        .collect()
+}
+
+/// The cells (row, column) the boxes of the notes belong to.
+fn boxes(path: &Path) -> Vec<(String, String)> {
+    let xml = part(path, "xl/drawings/vmlDrawing1.vml");
+    let re = regex::Regex::new(r"<x:Row>(\d+)</x:Row>\s*<x:Column>(\d+)</x:Column>").unwrap();
+    re.captures_iter(&xml)
+        .map(|c| (c[1].to_owned(), c[2].to_owned()))
+        .collect()
+}
+
+fn fixture(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name)
+}
+
+#[test]
+fn issue_6_comments_survive_and_follow_their_cells() {
+    let out = tmp("keep-comments.xlsx");
+    let mut s = EditSession::open_xlsx(&fixture("comments.xlsx"), Locale::Invariant).unwrap();
+    assert_eq!(s.losses(), []);
+    s.save_xlsx(&out, &[]).unwrap();
+    let (two, five) = ("note two", "note five&#10;line");
+    let unchanged = pairs(&[("A2", two), ("B5", five)]);
+    assert_eq!(notes(&out), unchanged);
+    assert_eq!(boxes(&out), pairs(&[("1", "0"), ("4", "1")]));
+    let types = part(&out, "[Content_Types].xml");
+    assert_eq!(types.matches("/xl/comments1.xml").count(), 1);
+    assert_eq!(types.matches("/xl/drawings/vmlDrawing1.vml").count(), 1);
+
+    // A1:B6 hold n1…n6 and 1…6: turned round, the notes go with their rows.
+    let all = ferrosheet_core::Selection {
+        anchor: ferrosheet_core::CellPos::new(0, 0),
+        cursor: ferrosheet_core::CellPos::new(5, 1),
+    };
+    s.sort(0, &all, 1, true).unwrap();
+    s.insert_lines(0, Lines::Cols, 1, 1).unwrap();
+    s.save_xlsx(&out, &[]).unwrap();
+    assert_eq!(notes(&out), pairs(&[("A5", two), ("C2", five)]));
+    assert_eq!(boxes(&out), pairs(&[("4", "0"), ("1", "2")]));
+
+    // The note of a deleted cell goes, and comes back with undo.
+    s.delete_lines(0, Lines::Rows, 4, 1).unwrap();
+    assert_eq!(s.losses(), []);
+    s.save_xlsx(&out, &[]).unwrap();
+    assert_eq!(notes(&out), pairs(&[("C2", five)]));
+    for _ in 0..3 {
+        assert!(s.undo());
+    }
+    s.save_xlsx(&out, &[]).unwrap();
+    assert_eq!(notes(&out), unchanged);
+
+    // Without its last note the sheet needs no drawing either.
+    s.delete_lines(0, Lines::Rows, 0, 5).unwrap();
+    s.save_xlsx(&out, &[]).unwrap();
+    assert!(!part(&out, "xl/worksheets/sheet1.xml").contains("legacyDrawing"));
+    assert!(!part(&out, "[Content_Types].xml").contains("comments"));
+    EditSession::open_xlsx(&out, Locale::Invariant).unwrap();
+}
+
+/// Copies the package `from` to `to` with the parts in `change` added or changed.
+fn repack(from: &Path, to: &Path, change: &[(&str, &dyn Fn(String) -> String)]) {
+    use std::io::Write;
+    let mut zip = zip::ZipArchive::new(std::fs::File::open(from).unwrap()).unwrap();
+    let mut out = zip::ZipWriter::new(std::fs::File::create(to).unwrap());
+    let options = zip::write::SimpleFileOptions::default();
+    let mut names: Vec<String> = zip.file_names().map(|n| n.unwrap().into_owned()).collect();
+    let new = change.iter().map(|(n, _)| (*n).to_owned());
+    let new: Vec<String> = new.filter(|n| !names.contains(n)).collect();
+    names.extend(new);
+    for name in names {
+        let mut text = Vec::new();
+        if let Ok(mut f) = zip.by_name(&name) {
+            f.read_to_end(&mut text).unwrap();
+        }
+        if let Some((_, edit)) = change.iter().find(|(n, _)| *n == name) {
+            text = edit(String::from_utf8(text).unwrap()).into_bytes();
+        }
+        out.start_file(name, options).unwrap();
+        out.write_all(&text).unwrap();
+    }
+    out.finish().unwrap();
+}
+
+/// openpyxl names the part with the notes by its full path.
+#[test]
+fn files_that_name_their_notes_by_full_path_can_be_edited() {
+    let path = tmp("full-path.xlsx");
+    let rels = "xl/worksheets/_rels/sheet1.xml.rels";
+    repack(
+        &fixture("comments.xlsx"),
+        &path,
+        &[(rels, &|t| t.replace("\"../", "\"/xl/"))],
+    );
+    assert!(part(&path, rels).contains("\"/xl/comments1.xml\""));
+    let mut s = EditSession::open_xlsx(&path, Locale::Invariant).unwrap();
+    assert_eq!(s.losses(), []);
+    s.set_input(0, 0, 0, "edited").unwrap();
+    s.save_xlsx(&path, &[]).unwrap();
+    assert_eq!(notes(&path).len(), 2);
+}
+
+#[test]
+fn issue_6_threaded_comments_keep_their_people() {
+    let path = tmp("keep-threads.xlsx");
+    let out = tmp("keep-threads-out.xlsx");
+    const REL: &str = "http://schemas.microsoft.com/office/2017/10/relationships";
+    let add =
+        |end: &'static str, new: String| move |s: String| s.replace(end, &(new.clone() + end));
+    let rel = |id: &str, kind: &str, target: &str| {
+        format!(r#"<Relationship Id="{id}" Type="{REL}/{kind}" Target="{target}"/>"#)
+    };
+    let thread = r#"<ThreadedComments xmlns="http://schemas.microsoft.com/office/spreadsheetml/2018/threadedcomments"><threadedComment ref="B5" dT="2026-01-01T00:00:00.00" personId="{1}" id="{2}"><text>why?</text></threadedComment></ThreadedComments>"#;
+    let persons = r#"<personList xmlns="http://schemas.microsoft.com/office/spreadsheetml/2018/threadedcomments"><person displayName="Ann" id="{1}" userId="ann" providerId="None"/></personList>"#;
+    repack(
+        &fixture("comments.xlsx"),
+        &path,
+        &[
+            (
+                "xl/worksheets/_rels/sheet1.xml.rels",
+                &add(
+                    "</Relationships>",
+                    rel(
+                        "rId9",
+                        "threadedComment",
+                        "../threadedComments/threadedComment1.xml",
+                    ),
+                ),
+            ),
+            (
+                "xl/_rels/workbook.xml.rels",
+                &add(
+                    "</Relationships>",
+                    rel("rId99", "person", "persons/person.xml"),
+                ),
+            ),
+            ("xl/threadedComments/threadedComment1.xml", &|_| {
+                thread.into()
+            }),
+            ("xl/persons/person.xml", &|_| persons.into()),
+        ],
+    );
+    let mut s = EditSession::open_xlsx(&path, Locale::Invariant).unwrap();
+    s.insert_lines(0, Lines::Rows, 0, 1).unwrap();
+    assert_eq!(s.losses(), []);
+    s.save_xlsx(&out, &[]).unwrap();
+    let saved = part(&out, "xl/threadedComments/threadedComment1.xml");
+    assert!(saved.contains(r#"<threadedComment ref="B6""#), "{saved}");
+    assert_eq!(part(&out, "xl/persons/person.xml"), persons);
+    let rels = part(&out, "xl/_rels/workbook.xml.rels");
+    assert!(rels.contains(&format!(
+        r#"Type="{REL}/person" Target="persons/person.xml""#
+    )));
+    let rels = part(&out, "xl/worksheets/_rels/sheet1.xml.rels");
+    assert!(rels.contains(&format!("{REL}/threadedComment")), "{rels}");
 }
