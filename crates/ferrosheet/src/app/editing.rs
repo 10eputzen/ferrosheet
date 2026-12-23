@@ -163,6 +163,27 @@ struct SavedFilter {
     shown: Option<(u32, u32)>,
 }
 
+fn sheet_filters(filters: &[Option<SavedFilter>]) -> Vec<Option<SheetFilter<'_>>> {
+    filters
+        .iter()
+        .map(|f| {
+            f.as_ref().map(|f| SheetFilter {
+                filter: f.filter.as_ref(),
+                hidden: &f.hidden,
+                shown: f.shown,
+            })
+        })
+        .collect()
+}
+
+/// What saving `doc` as `.xlsx` now would drop from its file.
+fn losses(doc: &Doc) -> Vec<ferrosheet_core::Loss> {
+    let Engine::Ready(s) = &doc.engine else {
+        return Vec::new();
+    };
+    s.losses(&sheet_filters(&filters_to_save(doc)))
+}
+
 /// Per sheet, the filter to add to the saved file: the engine drops filters. Sheets not
 /// opened here keep the filter of the original file (read before it is overwritten); the
 /// engine keeps their hidden rows itself. Rows the file's filter hid stay hidden in the
@@ -566,7 +587,7 @@ impl App {
                 Op::RenameSheet { sheet, name } => s.rename_sheet(sheet, &name),
                 Op::DeleteSheet { sheet } => s.delete_sheet(sheet),
                 Op::Save { path, then, ask } => {
-                    let losses = if ask { s.losses() } else { Vec::new() };
+                    let losses = if ask { losses(doc) } else { Vec::new() };
                     if losses.iter().any(|l| !doc.accepted.contains(l)) {
                         self.lossy = Some((losses, then));
                         continue;
@@ -601,27 +622,15 @@ impl App {
             return;
         };
         let as_text = path == doc.path && !is_xlsx(&path);
+        let filters = filters_to_save(doc);
         let result = match (as_text, doc.text_format, doc.sheets.first()) {
             (true, Some(format), Some(Some(v))) => write_text(&path, &v.sheet, format),
-            _ => {
-                let filters = filters_to_save(doc);
-                let filters: Vec<Option<SheetFilter>> = filters
-                    .iter()
-                    .map(|f| {
-                        f.as_ref().map(|f| SheetFilter {
-                            filter: f.filter.as_ref(),
-                            hidden: &f.hidden,
-                            shown: f.shown,
-                        })
-                    })
-                    .collect();
-                s.save_xlsx(&path, &filters)
-            }
+            _ => s.save_xlsx(&path, &sheet_filters(&filters)),
         };
         match result {
             Ok(()) => {
                 if !as_text {
-                    doc.accepted = s.losses();
+                    doc.accepted = s.losses(&sheet_filters(&filters));
                 }
                 if path != doc.path {
                     doc.text_format = None;

@@ -31,7 +31,7 @@ fn part(path: &Path, name: &str) -> String {
 fn losses(path: &Path) -> Vec<Loss> {
     EditSession::open_xlsx(path, Locale::Invariant)
         .unwrap()
-        .losses()
+        .losses(&[])
 }
 
 /// A workbook with the formatting people use, plus the parts saving drops.
@@ -114,10 +114,12 @@ fn saving_in_place_keeps_cell_formatting_and_layout() {
     }
     assert!(book.contains("<definedName name=\"Amount\">Data!$A$4</definedName>"));
 
-    // The rest is gone, which the warning before saving said.
-    for lost in ["<autoFilter", "<tablePart", "<drawing"] {
-        assert!(!sheet.contains(lost), "{lost}");
+    for kept in ["<drawing r:id=", "<tableParts count=\"1\"><tablePart r:id="] {
+        assert!(sheet.contains(kept), "{kept}");
     }
+
+    // The filter condition is gone, which the warning before saving said.
+    assert!(!sheet.contains("<autoFilter"));
     assert_eq!(losses(&path), []);
 }
 
@@ -125,7 +127,7 @@ fn saving_in_place_keeps_cell_formatting_and_layout() {
 fn the_parts_saving_drops_are_found_before_saving() {
     let path = tmp("roundtrip-losses.xlsx");
     rich(&path, true);
-    assert_eq!(losses(&path), [Loss::Filter, Loss::Tables, Loss::Drawings]);
+    assert_eq!(losses(&path), [Loss::Filter]);
     let plain = tmp("roundtrip-plain.xlsx");
     rich(&plain, false);
     assert_eq!(losses(&plain), []);
@@ -293,7 +295,7 @@ fn issue_6_rules_and_print_settings_survive_saving() {
     with_rules(&path);
     let before = part(&path, "xl/worksheets/sheet1.xml");
     let s = EditSession::open_xlsx(&path, Locale::Invariant).unwrap();
-    assert_eq!(s.losses(), []);
+    assert_eq!(s.losses(&[]), []);
     s.save_xlsx(&path, &[]).unwrap();
     let after = part(&path, "xl/worksheets/sheet1.xml");
     let element = |xml: &str, name: &str| {
@@ -370,7 +372,7 @@ fn issue_6_rules_follow_moved_lines_and_renamed_sheets() {
     // Rules of deleted cells go without a warning, the others stay.
     s.delete_lines(0, Lines::Cols, 0, 1).unwrap();
     s.delete_lines(0, Lines::Rows, 1, 2).unwrap();
-    assert_eq!(s.losses(), []);
+    assert_eq!(s.losses(&[]), []);
     s.save_xlsx(&out, &[]).unwrap();
     assert_eq!(rules(&out), pairs(&[("A2:A8", "A2&gt;$C$1")]));
 }
@@ -426,7 +428,7 @@ fn fixture(name: &str) -> PathBuf {
 fn issue_6_comments_survive_and_follow_their_cells() {
     let out = tmp("keep-comments.xlsx");
     let mut s = EditSession::open_xlsx(&fixture("comments.xlsx"), Locale::Invariant).unwrap();
-    assert_eq!(s.losses(), []);
+    assert_eq!(s.losses(&[]), []);
     s.save_xlsx(&out, &[]).unwrap();
     let (two, five) = ("note two", "note five&#10;line");
     let unchanged = pairs(&[("A2", two), ("B5", five)]);
@@ -449,7 +451,7 @@ fn issue_6_comments_survive_and_follow_their_cells() {
 
     // The note of a deleted cell goes, and comes back with undo.
     s.delete_lines(0, Lines::Rows, 4, 1).unwrap();
-    assert_eq!(s.losses(), []);
+    assert_eq!(s.losses(&[]), []);
     s.save_xlsx(&out, &[]).unwrap();
     assert_eq!(notes(&out), pairs(&[("C2", five)]));
     for _ in 0..3 {
@@ -502,7 +504,7 @@ fn files_that_name_their_notes_by_full_path_can_be_edited() {
     );
     assert!(part(&path, rels).contains("\"/xl/comments1.xml\""));
     let mut s = EditSession::open_xlsx(&path, Locale::Invariant).unwrap();
-    assert_eq!(s.losses(), []);
+    assert_eq!(s.losses(&[]), []);
     s.set_input(0, 0, 0, "edited").unwrap();
     s.save_xlsx(&path, &[]).unwrap();
     assert_eq!(notes(&path).len(), 2);
@@ -550,7 +552,7 @@ fn issue_6_threaded_comments_keep_their_people() {
     );
     let mut s = EditSession::open_xlsx(&path, Locale::Invariant).unwrap();
     s.insert_lines(0, Lines::Rows, 0, 1).unwrap();
-    assert_eq!(s.losses(), []);
+    assert_eq!(s.losses(&[]), []);
     s.save_xlsx(&out, &[]).unwrap();
     let saved = part(&out, "xl/threadedComments/threadedComment1.xml");
     assert!(saved.contains(r#"<threadedComment ref="B6""#), "{saved}");
@@ -561,4 +563,163 @@ fn issue_6_threaded_comments_keep_their_people() {
     )));
     let rels = part(&out, "xl/worksheets/_rels/sheet1.xml.rels");
     assert!(rels.contains(&format!("{REL}/threadedComment")), "{rels}");
+}
+
+/// The names of the parts in a package.
+fn part_names(path: &Path) -> Vec<String> {
+    let zip = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
+    zip.file_names().map(|n| n.unwrap().into_owned()).collect()
+}
+
+#[test]
+fn issue_6_charts_and_pivot_tables_follow_their_data() {
+    let out = tmp("keep-pivot.xlsx");
+    let mut s = EditSession::open_xlsx(&fixture("pivot.xlsx"), Locale::Invariant).unwrap();
+    s.save_xlsx(&out, &[]).unwrap();
+    let (chart, cache) = (
+        "xl/charts/chart1.xml",
+        "xl/pivotCache/pivotCacheDefinition1.xml",
+    );
+    for same in [chart, cache, "xl/pivotTables/pivotTable1.xml"] {
+        assert_eq!(part(&out, same), part(&fixture("pivot.xlsx"), same));
+    }
+
+    s.insert_lines(0, Lines::Rows, 2, 1).unwrap();
+    s.rename_sheet(0, "My sales").unwrap();
+    s.insert_lines(1, Lines::Rows, 0, 1).unwrap();
+    assert_eq!(s.losses(&[]), []);
+    s.save_xlsx(&out, &[]).unwrap();
+    let text = part(&out, chart);
+    assert!(text.contains("<c:f>'My sales'!$C$2:$C$7</c:f>"), "{text}");
+    let text = part(&out, cache);
+    assert!(text.contains(r#"ref="A1:C7" sheet="My sales""#), "{text}");
+    let text = part(&out, "xl/pivotTables/pivotTable1.xml");
+    assert!(text.contains(r#"<location ref="A6:B10""#), "{text}");
+    let book = part(&out, "xl/workbook.xml");
+    assert!(
+        book.contains(r#"<pivotCaches><pivotCache r:id="rIdKept1" cacheId="1"/></pivotCaches>"#),
+        "{book}"
+    );
+    let types = part(&out, "[Content_Types].xml");
+    for name in part_names(&out).iter().filter(|n| n.contains("ivot")) {
+        assert!(name.ends_with(".rels") || types.contains(name), "{name}");
+    }
+    let again = EditSession::open_xlsx(&out, Locale::Invariant).unwrap();
+    assert_eq!(again.losses(&[]), []);
+
+    // A line inside the pivot table: Excel does not allow that.
+    s.insert_lines(1, Lines::Rows, 7, 1).unwrap();
+    assert_eq!(s.losses(&[]), [Loss::PivotTables]);
+    s.save_xlsx(&out, &[]).unwrap();
+    assert!(!part_names(&out).iter().any(|n| n.contains("ivot")));
+    assert!(!part(&out, "xl/workbook.xml").contains("pivotCache"));
+    // Without its sheet there is nothing to lose.
+    s.delete_sheet(1).unwrap();
+    assert_eq!(s.losses(&[]), []);
+    s.save_xlsx(&out, &[]).unwrap();
+    EditSession::open_xlsx(&out, Locale::Invariant).unwrap();
+}
+
+/// Column names of the first table in a saved file.
+fn column_names(path: &Path) -> Vec<String> {
+    let table = part(path, "xl/tables/table1.xml");
+    let names = table.split("<tableColumn ").skip(1);
+    let name = |t: &str| {
+        t.split("name=\"")
+            .nth(1)?
+            .split('"')
+            .next()
+            .map(str::to_owned)
+    };
+    names.filter_map(name).collect()
+}
+
+#[test]
+fn issue_6_tables_match_their_cells() {
+    let path = tmp("keep-table.xlsx");
+    let mut wb = rust_xlsxwriter::Workbook::new();
+    let ws = wb.add_worksheet();
+    for (c, name) in ["Item", "Price"].into_iter().enumerate() {
+        ws.write(1, c as u16, name).unwrap();
+        ws.write(2, c as u16, 1).unwrap();
+        ws.write(3, c as u16, 2).unwrap();
+    }
+    ws.add_table(1, 0, 3, 1, &Table::new()).unwrap();
+    wb.save(&path).unwrap();
+    let names = column_names(&path);
+
+    let out = tmp("keep-table-out.xlsx");
+    let mut s = EditSession::open_xlsx(&path, Locale::Invariant).unwrap();
+    assert_eq!(s.losses(&[]), []);
+    s.save_xlsx(&out, &[]).unwrap();
+    assert_eq!(
+        part(&out, "xl/tables/table1.xml"),
+        part(&path, "xl/tables/table1.xml")
+    );
+
+    s.set_input(0, 1, 0, "New name").unwrap();
+    s.insert_lines(0, Lines::Rows, 0, 2).unwrap();
+    s.insert_lines(0, Lines::Rows, 5, 1).unwrap();
+    s.save_xlsx(&out, &[]).unwrap();
+    assert_eq!(column_names(&out), ["New name", names[1].as_str()]);
+    let table = part(&out, "xl/tables/table1.xml");
+    assert_eq!(table.matches(r#"ref="A4:B7""#).count(), 2, "{table}");
+
+    // Filter buttons of the sheet inside the table, which Excel does not allow.
+    let filter = ferrosheet_core::AutoFilter::new(ferrosheet_core::Selection {
+        anchor: ferrosheet_core::CellPos::new(3, 0),
+        cursor: ferrosheet_core::CellPos::new(6, 1),
+    });
+    let hidden = BTreeSet::new();
+    let filters = [Some(SheetFilter {
+        filter: Some(&filter),
+        hidden: &hidden,
+        shown: None,
+    })];
+    assert_eq!(s.losses(&filters), [Loss::Tables]);
+    s.save_xlsx(&out, &filters).unwrap();
+    assert!(!part(&out, "xl/worksheets/sheet1.xml").contains("tablePart"));
+
+    // A header that is no text.
+    s.set_input(0, 3, 1, "12").unwrap();
+    assert_eq!(s.losses(&[]), [Loss::Tables]);
+    assert!(s.undo());
+    assert_eq!(s.losses(&[]), []);
+}
+
+#[test]
+fn issue_6_pictures_and_the_sheet_background_stay() {
+    // the smallest PNG there is
+    let png = [
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6,
+        0, 0, 0, 31, 21, 196, 137, 0, 0, 0, 13, 73, 68, 65, 84, 120, 218, 99, 100, 248, 207, 80,
+        15, 0, 3, 134, 1, 128, 90, 52, 125, 107, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+    ];
+    let image = rust_xlsxwriter::Image::new_from_buffer(&png).unwrap();
+    let path = tmp("keep-pictures.xlsx");
+    let mut wb = rust_xlsxwriter::Workbook::new();
+    let ws = wb.add_worksheet();
+    ws.write(0, 0, 1).unwrap();
+    ws.insert_image(4, 1, &image).unwrap();
+    ws.insert_background_image(&image);
+    ws.set_header("&L&G");
+    ws.set_header_image(&image, rust_xlsxwriter::HeaderImagePosition::Left)
+        .unwrap();
+    wb.save(&path).unwrap();
+
+    let out = tmp("keep-pictures-out.xlsx");
+    let mut s = EditSession::open_xlsx(&path, Locale::Invariant).unwrap();
+    s.insert_lines(0, Lines::Rows, 0, 3).unwrap();
+    assert_eq!(s.losses(&[]), []);
+    s.save_xlsx(&out, &[]).unwrap();
+    let sheet = part(&out, "xl/worksheets/sheet1.xml");
+    for element in ["<drawing ", "<legacyDrawingHF ", "<picture "] {
+        assert!(sheet.contains(element), "{element}");
+    }
+    assert!(part(&out, "xl/drawings/drawing1.xml").contains("<xdr:row>7</xdr:row>"));
+    let media = |p: &Path| {
+        let names = part_names(p);
+        names.iter().filter(|n| n.contains("media")).count()
+    };
+    assert_eq!(media(&out), media(&path));
 }

@@ -134,6 +134,13 @@ pub(super) fn elements(xml: &str) -> Option<Vec<(&str, &str)>> {
     }
 }
 
+/// `root` as a whole part.
+pub(super) fn document(root: &Node) -> String {
+    let mut out = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n");
+    root.write(&mut out);
+    out
+}
+
 impl Node {
     pub fn local(&self) -> &str {
         local(&self.name)

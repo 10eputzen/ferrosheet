@@ -929,23 +929,39 @@ impl EditSession {
     }
 
     /// Where the sheets of the file are now.
-    fn placed(&self, original: &Original) -> keep::Placed {
+    fn placed(&self, original: &Original, filters: &[Option<SheetFilter>]) -> keep::Placed {
         let names = self.sheets_by_name();
-        original.place(|id| {
+        let filters: Vec<_> = filters
+            .iter()
+            .map(|f| {
+                let (a, b) = f.as_ref()?.filter?.area.bounds();
+                Some(((a.row, b.row), (a.col, b.col)))
+            })
+            .collect();
+        let text = |sheet: usize, r: u32, c: u32| {
+            let value = self.cell(sheet, r, c).value;
+            match value {
+                CellValue::Text(t) if self.formula(sheet, r, c).is_none() => Some(t.to_string()),
+                _ => None,
+            }
+        };
+        let now = |id| {
             let added = |(step, _): &(Step, usize)| matches!(step, Step::Added(i) if *i == id);
             if self.undo_steps.iter().any(added) {
                 return None;
             }
             let at = names.iter().position(|(_, i)| *i == id)?;
             Some((at, names[at].0.clone(), self.moves(id)))
-        })
+        };
+        original.place(now, text, &filters)
     }
 
-    /// What saving now would drop from the file the model was built from, in a fixed order.
-    pub fn losses(&self) -> Vec<Loss> {
+    /// What saving now (with `filters`, as for [`Self::save_xlsx`]) would drop from the file
+    /// the model was built from, in a fixed order.
+    pub fn losses(&self, filters: &[Option<SheetFilter>]) -> Vec<Loss> {
         self.original
             .as_ref()
-            .map(|o| o.losses(&self.placed(o)))
+            .map(|o| o.losses(&self.placed(o, filters)))
             .unwrap_or_default()
     }
 
@@ -960,7 +976,7 @@ impl EditSession {
             .map_err(|e| e.to_string())
             .and_then(|()| write_filters(&tmp, &self.sheet_names(), filters))
             .and_then(|()| match &self.original {
-                Some(o) => o.write(&self.placed(o), &tmp),
+                Some(o) => o.write(&self.placed(o, filters), &tmp),
                 None => Ok(()),
             })
             .and_then(|()| std::fs::rename(&tmp, path).map_err(|e| e.to_string()))

@@ -26,7 +26,7 @@ pub(super) struct Part {
     /// Its relationships as written, if it has any.
     rels: Option<Vec<u8>>,
     /// The parts these point to.
-    needs: Vec<String>,
+    needs: Vec<Rel>,
 }
 
 /// Parts of the original file by path.
@@ -94,6 +94,8 @@ pub(super) fn read_rels(from: &str, text: &str) -> Option<Vec<Rel>> {
     Some(
         list.nodes()
             .filter(|n| n.attr("TargetMode").as_deref() != Some("External"))
+            // a link to a cell of the workbook itself
+            .filter(|n| !n.attr("Target").is_some_and(|t| t.starts_with('#')))
             .filter_map(|n| {
                 Some(Rel {
                     id: n.attr("Id")?,
@@ -134,17 +136,17 @@ impl Parts {
                 return false;
             };
             let rels = bytes(zip, &rels_path(&path));
-            let needs: Vec<String> = match &rels {
+            let needs = match &rels {
                 None => Vec::new(),
                 Some(r) => {
                     let list = std::str::from_utf8(r)
                         .ok()
                         .and_then(|r| read_rels(&path, r));
                     let Some(list) = list else { return false };
-                    list.into_iter().map(|r| r.target).collect()
+                    list
                 }
             };
-            todo.extend(needs.iter().cloned());
+            todo.extend(needs.iter().map(|r| r.target.clone()));
             let part = Part {
                 content,
                 content_type,
@@ -182,6 +184,17 @@ impl Parts {
         self.parts.get(path)
     }
 
+    /// What the part `path` refers to.
+    pub fn needs(&self, path: &str) -> &[Rel] {
+        self.get(path).map_or(&[], |p| &p.needs)
+    }
+
+    /// Whether the content type of `path` contains `kind`.
+    pub fn is(&self, path: &str, kind: &str) -> bool {
+        self.get(path)
+            .is_some_and(|p| p.content_type.contains(kind))
+    }
+
     /// The part `path` as text.
     pub fn text(&self, path: &str) -> Option<&str> {
         std::str::from_utf8(&self.get(path)?.content).ok()
@@ -195,7 +208,7 @@ impl Parts {
             if let Some(part) = self.get(&path)
                 && !out.contains(&path)
             {
-                todo.extend(part.needs.iter().cloned());
+                todo.extend(part.needs.iter().map(|r| r.target.clone()));
                 out.push(path);
             }
         }
@@ -244,7 +257,8 @@ fn tag(name: &str, attrs: &[(&str, &str)]) -> String {
     out
 }
 
-fn before_end(xml: &str, name: &str, new: &str) -> Option<String> {
+/// `xml` with `new` as the last thing in its outermost element, `name`.
+pub(super) fn before_end(xml: &str, name: &str, new: &str) -> Option<String> {
     let at = xml.rfind(&format!("</{name}>"))?;
     Some(format!("{}{new}{}", &xml[..at], &xml[at..]))
 }

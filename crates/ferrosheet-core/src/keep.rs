@@ -1,5 +1,6 @@
 //! Carrying over what the editing engine drops: it neither reads nor writes input rules
-//! (drop-down lists), comments, sparklines and print settings. They are read from the original
+//! (drop-down lists), comments, sparklines, print settings, charts, pictures, tables and
+//! pivot tables. They are read from the original
 //! file when editing starts and added to every file saved from it.
 
 use std::collections::BTreeMap;
@@ -10,8 +11,12 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 mod comments;
+mod drawings;
+mod objects;
 mod parts;
+mod pivots;
 mod shift;
+mod tables;
 mod xml;
 
 use crate::Loss;
@@ -28,6 +33,22 @@ const COMMENTS: &str = "/comments";
 const THREADS: &str = "/threadedComment";
 const VML: &str = "/vmlDrawing";
 const PERSONS: &str = "/person";
+const PIVOT: &str = "/pivotTable";
+
+/// What a sheet refers to that has another half in the sheet or workbook which is not kept:
+/// slicers, buttons and embedded objects.
+const FOREIGN: [&str; 5] = [
+    "/slicer",
+    "/timeline",
+    "/ctrlProp",
+    "/control",
+    "/oleObject",
+];
+
+/// First and last row, first and last column.
+pub(crate) type Cells = ((u32, u32), (u32, u32));
+
+const STRICT: &str = "http://purl.oclc.org/";
 
 /// The elements of a worksheet in the order the schema wants them.
 const ORDER: [&str; 39] = [
@@ -89,6 +110,8 @@ pub(crate) struct Original {
     parts: Parts,
     /// The people who wrote threaded comments.
     persons: Vec<Rel>,
+    /// The data behind pivot tables and the id each has in the workbook.
+    caches: Vec<(String, Rel)>,
     /// Lost whatever is edited.
     lost: Vec<Loss>,
 }
@@ -106,8 +129,12 @@ struct OriginalSheet {
     unreadable: bool,
     /// Notes, threaded comments and the drawing with the boxes of the notes.
     comments: Vec<Rel>,
-    /// Has comments that could not be read.
-    comments_lost: bool,
+    /// Charts and pictures, background and header pictures: the element for each.
+    drawings: Vec<(String, Rel)>,
+    tables: Vec<Rel>,
+    pivots: Vec<Rel>,
+    /// What it has that could not be read.
+    lost: Vec<Loss>,
 }
 
 /// Where the sheets of the original file are now.
@@ -115,6 +142,11 @@ pub(crate) struct Placed {
     /// Position of each sheet in the file being saved.
     at: Vec<Option<usize>>,
     sheets: Sheets,
+    /// The tables of each sheet; `None` for one that cannot be kept.
+    tables: Vec<Vec<Option<tables::Table>>>,
+    lost_tables: Vec<String>,
+    /// Whether charts may stay tied to pivot tables.
+    pivots_stay: bool,
 }
 
 /// What one sheet of the original file adds to the saved one.
@@ -175,10 +207,17 @@ impl Original {
         };
         let workbook = "xl/workbook.xml";
         if let Some(rels) = parts::text(&mut zip, &rels_path(workbook)) {
-            let rels = parts::read_rels(workbook, &rels).unwrap_or_default();
-            for r in rels.into_iter().filter(|r| r.kind.ends_with(PERSONS)) {
-                if out.parts.take(&mut zip, &r.target) {
-                    out.persons.push(r);
+            let caches = cache_ids(&read_part(&mut zip, workbook).ok()?);
+            for r in parts::read_rels(workbook, &rels).unwrap_or_default() {
+                let cache = caches.iter().find(|(_, id)| *id == r.id);
+                if !(cache.is_some() || r.kind.ends_with(PERSONS))
+                    || !out.parts.take(&mut zip, &r.target)
+                {
+                    continue;
+                }
+                match cache {
+                    Some((number, _)) => out.caches.push((number.clone(), r)),
+                    None => out.persons.push(r),
                 }
             }
         }
@@ -197,16 +236,37 @@ impl Original {
                 Some(s)
             });
             let mut sheet = text.as_ref().map(|t| read_sheet(t)).unwrap_or_default();
-            let boxes = text.and_then(|t| legacy_drawing(&t));
-            for r in rels.unwrap_or_default() {
-                let wanted = r.kind.ends_with(COMMENTS)
-                    || r.kind.ends_with(THREADS)
-                    || (r.kind.ends_with(VML) && Some(&r.id) == boxes.as_ref());
-                if !wanted {
-                } else if out.parts.take(&mut zip, &r.target) {
-                    sheet.comments.push(r);
-                } else {
-                    sheet.comments_lost = true;
+            let ids = text.as_ref().map(|t| references(t)).unwrap_or_default();
+            // in the order of the sheet, which matters for tables
+            let mut rels = rels.unwrap_or_default();
+            rels.sort_by_key(|r| ids.iter().position(|(_, id)| *id == r.id));
+            for r in rels {
+                let element = ids.iter().find(|(_, id)| *id == r.id);
+                let element = element.map(|(e, _)| e.as_str());
+                let kind = |k: &&str| r.kind.ends_with(k);
+                let loss = match element {
+                    Some("tablePart") => Loss::Tables,
+                    Some("legacyDrawing") => Loss::Comments,
+                    Some(_) => Loss::Drawings,
+                    None if [COMMENTS, THREADS].iter().any(kind) => Loss::Comments,
+                    None if kind(&PIVOT) => Loss::PivotTables,
+                    None if FOREIGN.iter().any(kind) => {
+                        sheet.lost.push(Loss::Drawings);
+                        continue;
+                    }
+                    None => continue,
+                };
+                // The "strict" variant names its elements differently.
+                let strict = r.kind.starts_with(STRICT);
+                if strict || !out.parts.take(&mut zip, &r.target) {
+                    sheet.lost.push(loss);
+                    continue;
+                }
+                match (loss, element) {
+                    (Loss::Tables, _) => sheet.tables.push(r),
+                    (Loss::PivotTables, _) => sheet.pivots.push(r),
+                    (Loss::Drawings, Some(e)) => sheet.drawings.push((e.to_owned(), r)),
+                    _ => sheet.comments.push(r),
                 }
             }
             sheet.name = name;
@@ -216,8 +276,15 @@ impl Original {
         Some(out)
     }
 
-    /// `now` tells for a sheet id its position, name and moved lines, if it still exists.
-    pub fn place(&self, now: impl Fn(u32) -> Option<(usize, String, Vec<Move>)>) -> Placed {
+    /// `now` tells for a sheet id its position, name and moved lines, if it still exists,
+    /// `text` the text in a cell (position of the sheet, row, column; `None` for numbers,
+    /// formulas and so on), and `filters` where the sheets have filter buttons.
+    pub fn place(
+        &self,
+        now: impl Fn(u32) -> Option<(usize, String, Vec<Move>)>,
+        text: impl Fn(usize, u32, u32) -> Option<String>,
+        filters: &[Option<Cells>],
+    ) -> Placed {
         let mut at = Vec::new();
         let mut sheets = Vec::new();
         for s in &self.sheets {
@@ -228,9 +295,28 @@ impl Original {
             at.push(pos);
             sheets.push((s.name.clone(), now));
         }
+        let steady = sheets.iter().all(|(name, now)| {
+            now.as_ref()
+                .is_some_and(|n| n.name == *name && n.changes.is_empty())
+        });
+        let tables = sheets.iter().zip(&at).enumerate();
+        let tables: Vec<_> = tables
+            .map(|(i, ((_, now), at))| match (now, at) {
+                (Some(now), Some(at)) => {
+                    let filter = filters.get(*at).copied().flatten();
+                    self.tables(i, now, steady, &|r, c| text(*at, r, c), filter)
+                }
+                _ => Vec::new(),
+            })
+            .collect();
+        let sheets = Sheets { sheets };
+        let lost_tables = self.lost_tables(&tables);
         Placed {
             at,
-            sheets: Sheets { sheets },
+            pivots_stay: self.pivots_stay(&sheets, &lost_tables),
+            sheets,
+            tables,
+            lost_tables,
         }
     }
 
@@ -275,17 +361,37 @@ impl Original {
                 persons = true;
             }
         }
+        let mut book = Additions::default();
         if persons {
-            let book = "xl/workbook.xml";
-            let path = rels_path(book);
-            let mut people = Additions::default();
             for r in &self.persons {
-                people.part(r, &self.parts, None);
+                book.part(r, &self.parts, None);
             }
-            let rels = parts::with_rels(book, Some(&read_part(&mut zip, &path)?), &people.rels)
+        }
+        let mut caches = String::new();
+        for (number, r) in &self.caches {
+            if new_parts.contains_key(&r.target) {
+                let mut entry = refers("pivotCache", book.part(r, &self.parts, None));
+                entry.set_attr("cacheId", number);
+                entry.write(&mut caches);
+            }
+        }
+        if !book.rels.is_empty() {
+            let workbook = "xl/workbook.xml";
+            let path = rels_path(workbook);
+            let rels = read_part(&mut zip, &path)?;
+            let rels = parts::with_rels(workbook, Some(&rels), &book.rels)
                 .ok_or("cannot read the saved relationships")?;
             changed.insert(path, rels.into_bytes());
-            new_parts.append(&mut people.parts);
+            for (path, text) in book.parts {
+                new_parts.entry(path).or_insert(text);
+            }
+            if !caches.is_empty() {
+                let text = read_part(&mut zip, workbook)?;
+                let caches = format!("<pivotCaches>{caches}</pivotCaches>");
+                let text = parts::before_end(&text, "workbook", &caches)
+                    .ok_or("cannot read the saved workbook")?;
+                changed.insert(workbook.to_owned(), text.into_bytes());
+            }
         }
         if !new_parts.is_empty() {
             let types = "[Content_Types].xml";
@@ -336,9 +442,11 @@ impl Original {
                 add.extensions.push(e);
             }
         }
-        if sheet.comments_lost || self.comments(sheet, now, &mut add).is_none() {
+        add.lost.extend(&sheet.lost);
+        if self.comments(sheet, now, &mut add).is_none() {
             add.lost.push(Loss::Comments);
         }
+        self.objects(i, now, placed, &mut add);
         add
     }
 
@@ -435,14 +543,33 @@ fn cells_end(xml: &str) -> Option<usize> {
     END.find(xml).map(|m| m.end())
 }
 
-/// The relationship of the drawing with the boxes of the notes in a sheet part.
-fn legacy_drawing(xml: &str) -> Option<String> {
+/// The elements of a sheet part that name a relationship of a part to keep, and its id.
+fn references(xml: &str) -> Vec<(String, String)> {
     static TAG: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r#"<(?:\w+:)?legacyDrawing\s[^>]*?\w+:id\s*=\s*["']([^"']*)["']"#)
-            .expect("valid regex")
+        Regex::new(concat!(
+            r"<(?:\w+:)?(drawing|legacyDrawing|legacyDrawingHF|picture|tablePart)",
+            r#"\s[^>]*?\w+:id\s*=\s*["']([^"']*)["']"#
+        ))
+        .expect("valid regex")
     });
-    let after = &xml[cells_end(xml)?..];
-    TAG.captures(after).map(|c| c[1].to_owned())
+    let after = cells_end(xml).map_or("", |at| &xml[at..]);
+    TAG.captures_iter(after)
+        .map(|c| (c[1].to_owned(), c[2].to_owned()))
+        .collect()
+}
+
+/// The data behind pivot tables listed in `workbook.xml`: its id there and the id of the
+/// relationship.
+fn cache_ids(workbook: &str) -> Vec<(String, String)> {
+    static TAG: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"<(?:\w+:)?pivotCache\s[^>]*>").expect("valid regex"));
+    TAG.find_iter(workbook)
+        .filter_map(|m| {
+            let node = xml::element(&format!("{}/>", m.as_str().trim_end_matches(['>', '/'])))?;
+            let id = node.attrs.iter().find(|(n, _)| n.ends_with(":id"))?;
+            Some((node.attr("cacheId")?, id.1.clone()))
+        })
+        .collect()
 }
 
 /// Takes what is to be kept out of the sheet part `xml`.
@@ -735,16 +862,20 @@ mod tests {
 
     /// The sheet with one row inserted on top.
     fn moved(o: &Original) -> Placed {
-        o.place(|id| {
-            let change = LineChange {
-                sheet_id: id,
-                lines: Lines::Rows,
-                insert: true,
-                at: 0,
-                count: 1,
-            };
-            Some((0, "S".into(), vec![Move::Lines(change)]))
-        })
+        o.place(
+            |id| {
+                let change = LineChange {
+                    sheet_id: id,
+                    lines: Lines::Rows,
+                    insert: true,
+                    at: 0,
+                    count: 1,
+                };
+                Some((0, "S".into(), vec![Move::Lines(change)]))
+            },
+            |_, _, _| None,
+            &[],
+        )
     }
 
     #[test]
