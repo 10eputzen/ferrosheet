@@ -13,8 +13,11 @@ use ironcalc::base::types::Cell;
 use ironcalc::base::types::{Color, HorizontalAlignment};
 use ironcalc::base::{Model, UserModel};
 
+use crate::keep::{self, Original};
+use crate::xlsx_filter::write_filters;
 use crate::{
-    CellError, CellPos, CellStyle, CellValue, HAlign, Locale, Query, Selection, Sheet, find_refs,
+    CellError, CellPos, CellStyle, CellValue, HAlign, Locale, Loss, Query, Selection, Sheet,
+    SheetFilter, find_refs,
 };
 
 mod fill;
@@ -105,6 +108,8 @@ type Formulas = HashMap<(u32, u32), String>;
 enum Step {
     Cells,
     Moved(LineChange),
+    /// A sheet was added, with this id. The id may have belonged to a deleted sheet.
+    Added(u32),
 }
 
 pub struct EditSession {
@@ -121,6 +126,8 @@ pub struct EditSession {
     moved: BTreeSet<u32>,
     /// The line change the last undo or redo took back or did again.
     stepped: Option<LineChange>,
+    /// What the file has beyond what the model knows, to be saved again.
+    original: Option<Original>,
 }
 
 fn locale_id(locale: Locale) -> &'static str {
@@ -150,7 +157,17 @@ impl EditSession {
         let file = path.to_str().ok_or("path is not valid Unicode")?;
         let model = ironcalc::import::load_from_xlsx(file, locale_id(locale), TIMEZONE, LANGUAGE)
             .map_err(|e| e.to_string())?;
-        Ok(EditSession::new(model, locale))
+        let mut session = EditSession::new(model, locale);
+        session.original = Original::read(path, &session.sheets_by_name());
+        Ok(session)
+    }
+
+    /// Name and id of each sheet.
+    fn sheets_by_name(&self) -> Vec<(String, u32)> {
+        self.sheet_names()
+            .into_iter()
+            .zip(self.sheet_ids())
+            .collect()
     }
 
     /// Builds the model from sheets loaded by the viewer (xls, xlsb, ods, csv): values
@@ -221,6 +238,7 @@ impl EditSession {
             redo_steps: Vec::new(),
             moved: BTreeSet::new(),
             stepped: None,
+            original: None,
         }
     }
 
@@ -310,8 +328,10 @@ impl EditSession {
 
     /// Appends an empty sheet with a free name ("Sheet2", …).
     pub fn add_sheet(&mut self) -> Result<(), String> {
+        let before = self.sheet_ids();
         self.model.new_sheet()?;
-        self.done(Step::Cells);
+        let id = self.sheet_ids().into_iter().find(|i| !before.contains(i));
+        self.done(id.map_or(Step::Cells, Step::Added));
         Ok(())
     }
 
@@ -863,18 +883,56 @@ impl EditSession {
             .collect()
     }
 
-    /// Writes the workbook as `.xlsx`. Goes through a temporary file next to the target,
-    /// so a failure never leaves a half-written file behind.
-    pub fn save_xlsx(&self, path: &Path) -> Result<(), String> {
+    /// Rows and columns inserted or deleted on the sheet `id` since the model was built.
+    fn line_changes(&self, id: u32) -> Vec<LineChange> {
+        self.undo_steps
+            .iter()
+            .filter_map(|(step, _)| match step {
+                Step::Moved(c) if c.sheet_id == id => Some(*c),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Where the sheets of the file are now.
+    fn placed(&self, original: &Original) -> keep::Placed {
+        let names = self.sheets_by_name();
+        original.place(|id| {
+            let added = |(step, _): &(Step, usize)| matches!(step, Step::Added(i) if *i == id);
+            if self.undo_steps.iter().any(added) {
+                return None;
+            }
+            let at = names.iter().position(|(_, i)| *i == id)?;
+            Some((at, names[at].0.clone(), self.line_changes(id)))
+        })
+    }
+
+    /// What saving now would drop from the file the model was built from, in a fixed order.
+    pub fn losses(&self) -> Vec<Loss> {
+        self.original
+            .as_ref()
+            .map(|o| o.losses(&self.placed(o)))
+            .unwrap_or_default()
+    }
+
+    /// Writes the workbook as `.xlsx`, with `filters[i]` on the `i`-th sheet and what the
+    /// original file had beyond the model. Goes through a temporary file next to the
+    /// target, so a failure never leaves a half-written file behind.
+    pub fn save_xlsx(&self, path: &Path, filters: &[Option<SheetFilter>]) -> Result<(), String> {
         let tmp = path.with_extension("ferrosheet-tmp.xlsx");
         let _ = std::fs::remove_file(&tmp);
         let tmp_str = tmp.to_str().ok_or("path is not valid Unicode")?;
         ironcalc::export::save_to_xlsx(self.model.get_model(), tmp_str)
-            .map_err(|e| e.to_string())?;
-        std::fs::rename(&tmp, path).map_err(|e| {
-            let _ = std::fs::remove_file(&tmp);
-            e.to_string()
-        })
+            .map_err(|e| e.to_string())
+            .and_then(|()| write_filters(&tmp, &self.sheet_names(), filters))
+            .and_then(|()| match &self.original {
+                Some(o) => o.write(&self.placed(o), &tmp),
+                None => Ok(()),
+            })
+            .and_then(|()| std::fs::rename(&tmp, path).map_err(|e| e.to_string()))
+            .inspect_err(|_| {
+                let _ = std::fs::remove_file(&tmp);
+            })
     }
 }
 
@@ -1056,8 +1114,8 @@ mod tests {
         let dir = std::env::temp_dir().join("ferrosheet-tests");
         std::fs::create_dir_all(&dir).unwrap();
         let out = dir.join("edit-save.xlsx");
-        s.save_xlsx(&out).unwrap();
-        s.save_xlsx(&out).unwrap(); // overwriting works too
+        s.save_xlsx(&out, &[]).unwrap();
+        s.save_xlsx(&out, &[]).unwrap(); // overwriting works too
         let mut back = Workbook::open(&out, Locale::Invariant).unwrap();
         let reread = back.load_sheet(0).unwrap();
         assert_eq!(reread.display(0, 0), "edited");

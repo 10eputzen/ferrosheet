@@ -5,8 +5,8 @@
 use crate::selection::CellPos;
 use crate::workbook::column_name;
 
-const MAX_COL: u32 = 16_384;
-const MAX_ROW: u32 = 1_048_576;
+pub(crate) const MAX_COL: u32 = 16_384;
+pub(crate) const MAX_ROW: u32 = 1_048_576;
 
 /// A reference such as `A1`, `$B$2:C10` or `'Other sheet'!A1` in a formula.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -23,7 +23,7 @@ pub struct FormulaRef {
     pub color: usize,
 }
 
-fn is_word(c: char) -> bool {
+pub(crate) fn is_word(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || c == '.' || c == '$'
 }
 
