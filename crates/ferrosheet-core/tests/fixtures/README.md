@@ -20,6 +20,9 @@ tall rows and a cell merged over two rows and columns.
 merged over A1:C1. `tests/styles.rs` gives it a styles part written from the MS-XLSB
 record layouts to check the cell formats, as no Excel is at hand to write one.
 
+`uncached.xlsx` was written by openpyxl with made-up values: formulas without stored results.
+`tests/load.rs` checks that they are computed.
+
 `comments.xlsx` was written by openpyxl and saved by LibreOffice 24.2: `n1` to `n6` and 1 to 6
 in A1:B6, notes on A2 and B5. `tests/roundtrip.rs` checks that they survive saving.
 

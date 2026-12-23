@@ -267,6 +267,25 @@ impl Sheet {
         self.lower = OnceLock::new();
     }
 
+    /// Puts the computed value of a formula into its cell, keeping the cell's format.
+    pub(crate) fn set_result(
+        &mut self,
+        r: u32,
+        c: u32,
+        value: CellValue,
+        formatted: Option<String>,
+    ) {
+        if r >= self.rows || c >= self.cols {
+            self.grow((r + 1).max(self.rows), (c + 1).max(self.cols));
+        }
+        let i = r as usize * self.cols as usize + c as usize;
+        self.cells[i] = value;
+        if let Some(f) = formatted {
+            self.formatted.insert((r, c), f.into_boxed_str());
+        }
+        self.lower = OnceLock::new();
+    }
+
     fn grow(&mut self, rows: u32, cols: u32) {
         if !self.file_styles.ids.is_empty() {
             let ids = std::mem::take(&mut self.file_styles.ids);

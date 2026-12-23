@@ -227,3 +227,28 @@ fn xlsb_short_cell_records() {
         ]
     );
 }
+
+/// Libraries such as openpyxl write formulas without their results.
+#[test]
+fn formulas_without_a_stored_result_are_computed() {
+    let mut wb = Workbook::open(&fixture("uncached.xlsx"), Locale::German).unwrap();
+    let sheet = wb.load_sheet(0).unwrap();
+    let formulas = wb.load_formulas(0).unwrap();
+    let filled = wb.fill_missing_results(0, &sheet, &formulas).unwrap();
+    let shown = |r, c| filled.value(r, c).format(Locale::German);
+    assert_eq!(shown(1, 3), "313,92");
+    assert_eq!(shown(2, 3), "60");
+    assert_eq!(shown(3, 3), "");
+    assert_eq!(shown(5, 3), "373,92");
+    // a column holding only formulas lies beyond the values read from the file
+    assert_eq!(shown(1, 5), "627,84");
+    assert_eq!(shown(2, 5), "#DIV/0!");
+}
+
+#[test]
+fn files_with_stored_results_are_not_recalculated() {
+    let mut wb = Workbook::open(&fixture("demo.xlsx"), Locale::German).unwrap();
+    let sheet = wb.load_sheet(0).unwrap();
+    let formulas = wb.load_formulas(0).unwrap();
+    assert!(wb.fill_missing_results(0, &sheet, &formulas).is_none());
+}

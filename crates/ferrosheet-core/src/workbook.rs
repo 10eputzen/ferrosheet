@@ -17,7 +17,7 @@ use chrono::NaiveDate;
 use crate::csv::TextFormat;
 use crate::sheet::FileStyles;
 use crate::styles::{self, Palette};
-use crate::{CellError, CellPos, CellValue, Layout, Locale, Sheet};
+use crate::{CellError, CellPos, CellValue, EditSession, Layout, Locale, Sheet};
 
 /// File extensions ferrosheet can open.
 pub const EXTENSIONS: &[&str] = &["xls", "xlsx", "xlsm", "xlsb", "ods", "csv", "tsv"];
@@ -341,6 +341,49 @@ impl Workbook {
             .filter(|(_, _, f)| !f.is_empty())
             .map(|(r, c, f)| ((r0 + r as u32, c0 + c as u32), with_equals(f.clone())))
             .collect())
+    }
+
+    /// Computes the formulas an `.xlsx` stores without a result (files written by a
+    /// library rather than a spreadsheet program) and returns `sheet` with them filled
+    /// in. `None` if there is nothing to fill, or the file cannot be recalculated.
+    pub fn fill_missing_results(
+        &mut self,
+        idx: usize,
+        sheet: &Sheet,
+        formulas: &HashMap<(u32, u32), String>,
+    ) -> Option<Sheet> {
+        if !matches!(self.inner, Inner::Calamine(Sheets::Xlsx(_))) {
+            return None;
+        }
+        let missing: Vec<_> = formulas
+            .keys()
+            .filter(|&&(r, c)| *sheet.value(r, c) == CellValue::Empty)
+            // the grid stays within the same bounds as when it is read
+            .filter(|&&(r, c)| {
+                let rows = sheet.rows.max(r + 1) as usize;
+                let cols = sheet.cols.max(c + 1) as usize;
+                rows <= LIMITS.max_rows && rows.saturating_mul(cols) <= LIMITS.max_cells
+            })
+            .copied()
+            .collect();
+        if missing.is_empty() {
+            return None;
+        }
+        let name = self.sheet_name(idx).ok()?;
+        let results = guard(|| {
+            let mut session =
+                EditSession::open_xlsx(&self.path, self.locale).map_err(LoadError::Format)?;
+            Ok(session.results(&name, &missing))
+        })
+        .ok()?;
+        if results.is_empty() {
+            return None;
+        }
+        let mut filled = sheet.clone();
+        for u in results {
+            filled.set_result(u.row, u.col, u.value, u.formatted);
+        }
+        Some(filled)
     }
 
     fn sheet_name(&self, idx: usize) -> Result<String, LoadError> {

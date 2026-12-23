@@ -2757,6 +2757,15 @@ mod tests {
     }
 
     #[test]
+    fn formulas_without_a_stored_result_are_shown_computed() {
+        let mut h = open(demo().with_file_name("uncached.xlsx"));
+        let v = h.state_mut().active_view().unwrap();
+        assert_eq!(v.formulas[&(1, 3)], "=B2-C2");
+        assert!(v.sheet.display(5, 3).starts_with("373"));
+        assert!(h.state().error.is_none());
+    }
+
+    #[test]
     fn arrow_keys_move_and_shift_extends_the_selection() {
         let mut h = open(demo());
         h.key_press(Key::ArrowDown);

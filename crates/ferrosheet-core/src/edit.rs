@@ -191,6 +191,26 @@ impl EditSession {
         Ok(session)
     }
 
+    /// Recalculates the workbook and returns the results of `cells` in the sheet `name`.
+    /// Cells without a usable result are left out: empty ones, and formulas using
+    /// something IronCalc does not know.
+    pub(crate) fn results(&mut self, name: &str, cells: &[(u32, u32)]) -> Vec<CellUpdate> {
+        let Some(sheet) = self.sheet_names().iter().position(|n| n == name) else {
+            return Vec::new();
+        };
+        self.model.evaluate();
+        cells
+            .iter()
+            .map(|&(r, c)| self.cell(sheet, r, c))
+            .filter(|u| match &u.value {
+                CellValue::Empty | CellValue::Error(CellError::Name) => false,
+                // "#ERROR!", "#N/IMPL!" and the like stay text in `cell`
+                CellValue::Text(t) => !t.is_empty() && !t.starts_with('#'),
+                _ => true,
+            })
+            .collect()
+    }
+
     /// Name and id of each sheet.
     fn sheets_by_name(&self) -> Vec<(String, u32)> {
         self.sheet_names()
