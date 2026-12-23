@@ -208,7 +208,7 @@ jobs:
             openssl pkeyutl -sign -inkey "$key" -rawin -in msg -out "$f.sig"
           done
           rm -f "$key" msg
-      - uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+      - uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           tag_name: ${{ needs.version.outputs.tag }}
           # v1.2.0-beta.1 and the like: only the beta channel of the updater installs it.
