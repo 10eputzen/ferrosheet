@@ -35,5 +35,6 @@ jobs:
           prefix-key: v2-ci-profile
       - run: cargo fmt --all --check
       # The ci profile skips optimised dependencies and debug info (see Cargo.toml).
-      - run: cargo clippy --profile ci --workspace --all-targets -- -D warnings
+      # All features: the release workflow also builds with `screenshot`.
+      - run: cargo clippy --profile ci --workspace --all-targets --all-features -- -D warnings
       - run: cargo test --profile ci --workspace

@@ -16,7 +16,7 @@ On Linux you need the build dependencies listed in [`.github/workflows/ci.yml`](
 
 ```bash
 cargo fmt --all --check
-cargo clippy --profile ci --workspace --all-targets -- -D warnings
+cargo clippy --profile ci --workspace --all-targets --all-features -- -D warnings
 cargo test --profile ci --workspace
 ```
 
