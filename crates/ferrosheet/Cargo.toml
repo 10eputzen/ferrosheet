@@ -27,7 +27,7 @@ screenshot = ["dep:image"]
 
 [dev-dependencies]
 egui_kittest = { version = "0.38", features = ["eframe"] }
-rust_xlsxwriter = "0.105"
+rust_xlsxwriter = "0.106"
 
 # Puts the icon into the exe, for Explorer, Start menu, taskbar and associated files.
 [target.'cfg(windows)'.build-dependencies]

@@ -34,4 +34,4 @@ epaint_default_fonts = "0.38"
 fontdb = { version = "0.24", default-features = false, features = ["std", "fs", "fontconfig"] }
 
 [dev-dependencies]
-rust_xlsxwriter = "0.105"
+rust_xlsxwriter = "0.106"
