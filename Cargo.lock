@@ -1129,7 +1129,7 @@ dependencies = [
  "bytemuck",
  "ecolor",
  "emath",
- "epaint_default_fonts 0.38.1",
+ "epaint_default_fonts",
  "font-types 0.12.7",
  "harfrust",
  "log",
@@ -1144,12 +1144,6 @@ dependencies = [
  "unicode-segmentation",
  "vello_cpu",
 ]
-
-[[package]]
-name = "epaint_default_fonts"
-version = "0.37.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cfc1cc505827f4c23eedc297975a0fd038268d41293f389dd8ff3b574aefab19"
 
 [[package]]
 name = "epaint_default_fonts"
@@ -1293,7 +1287,7 @@ dependencies = [
  "cfb",
  "chrono",
  "csv",
- "epaint_default_fonts 0.37.0",
+ "epaint_default_fonts",
  "excel-rs-core",
  "fontdb",
  "ironcalc",
