@@ -10,8 +10,7 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use eframe::egui::{self, Color32, ViewportCommand};
 use ferrosheet_core::{
     AutoFilter, CellPos, EditSession, Fill, HAlign, Lines, NumberFormat, Query, Selection, Sheet,
-    SheetFilter, SortKey, SortRange, StyleChange, ref_text, save_losses, splice, write_csv,
-    write_filters, xlsx_filter,
+    SheetFilter, SortKey, SortRange, StyleChange, ref_text, splice, write_csv, xlsx_filter,
 };
 
 use super::{App, Doc, SheetView};
@@ -98,6 +97,8 @@ pub(super) enum Op {
     Save {
         path: PathBuf,
         then: Option<After>,
+        /// Ask first when overwriting the file would lose something.
+        ask: bool,
     },
 }
 
@@ -564,7 +565,12 @@ impl App {
                 Op::AddSheet => s.add_sheet(),
                 Op::RenameSheet { sheet, name } => s.rename_sheet(sheet, &name),
                 Op::DeleteSheet { sheet } => s.delete_sheet(sheet),
-                Op::Save { path, then } => {
+                Op::Save { path, then, ask } => {
+                    let losses = if ask { s.losses() } else { Vec::new() };
+                    if losses.iter().any(|l| !doc.accepted.contains(l)) {
+                        self.lossy = Some((losses, then));
+                        continue;
+                    }
                     self.write(ctx, path, then);
                     continue;
                 }
@@ -599,23 +605,24 @@ impl App {
             (true, Some(format), Some(Some(v))) => write_text(&path, &v.sheet, format),
             _ => {
                 let filters = filters_to_save(doc);
-                s.save_xlsx(&path).and_then(|()| {
-                    let filters: Vec<Option<SheetFilter>> = filters
-                        .iter()
-                        .map(|f| {
-                            f.as_ref().map(|f| SheetFilter {
-                                filter: f.filter.as_ref(),
-                                hidden: &f.hidden,
-                                shown: f.shown,
-                            })
+                let filters: Vec<Option<SheetFilter>> = filters
+                    .iter()
+                    .map(|f| {
+                        f.as_ref().map(|f| SheetFilter {
+                            filter: f.filter.as_ref(),
+                            hidden: &f.hidden,
+                            shown: f.shown,
                         })
-                        .collect();
-                    write_filters(&path, &s.sheet_names(), &filters)
-                })
+                    })
+                    .collect();
+                s.save_xlsx(&path, &filters)
             }
         };
         match result {
             Ok(()) => {
+                if !as_text {
+                    doc.accepted = s.losses();
+                }
                 if path != doc.path {
                     doc.text_format = None;
                     self.recent.push(&path);
@@ -648,17 +655,8 @@ impl App {
         }
         if saves_in_place(doc) {
             let path = doc.path.clone();
-            // Overwriting an .xlsx drops what the engine cannot write: say so first.
-            let losses = if is_xlsx(&path) {
-                save_losses(&path)
-            } else {
-                Vec::new()
-            };
-            if losses.is_empty() {
-                self.queue(ctx, Op::Save { path, then });
-            } else {
-                self.lossy = Some((losses, then));
-            }
+            let ask = is_xlsx(&path);
+            self.queue(ctx, Op::Save { path, then, ask });
         } else {
             self.save_as(ctx, then);
         }
@@ -682,7 +680,14 @@ impl App {
             if !is_xlsx(&path) {
                 path.set_extension("xlsx");
             }
-            self.queue(ctx, Op::Save { path, then });
+            self.queue(
+                ctx,
+                Op::Save {
+                    path,
+                    then,
+                    ask: false,
+                },
+            );
         }
     }
 
@@ -732,7 +737,14 @@ impl App {
                 self.save_as(ctx, then);
             } else if let Some(doc) = &self.doc {
                 let path = doc.path.clone();
-                self.queue(ctx, Op::Save { path, then });
+                self.queue(
+                    ctx,
+                    Op::Save {
+                        path,
+                        then,
+                        ask: false,
+                    },
+                );
             }
         }
     }

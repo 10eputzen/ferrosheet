@@ -2,10 +2,10 @@
 //! into a file the editing engine saved (the engine itself drops it).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{Read, Write};
 use std::path::Path;
 
 use crate::frozen::attr;
+use crate::package::read_part;
 use crate::{AutoFilter, Selection, column_name};
 
 /// Filter value lists of a sheet's first `autoFilter`, collected tag by tag while the
@@ -150,7 +150,7 @@ pub struct SheetFilter<'a> {
 /// none): an `autoFilter` element per sheet, its hidden rows and the hidden
 /// `_xlnm._FilterDatabase` name Excel keeps for it. `filters[i]` is for the `i`-th
 /// sheet; `names[i]` is its name.
-pub fn write_filters(
+pub(crate) fn write_filters(
     path: &Path,
     names: &[String],
     filters: &[Option<SheetFilter>],
@@ -158,18 +158,15 @@ pub fn write_filters(
     if filters.iter().all(Option::is_none) {
         return Ok(());
     }
-    let (_, parts) = crate::frozen::sheet_parts(path).ok_or("cannot read the saved file")?;
-    let mut changed: BTreeMap<String, String> = BTreeMap::new();
+    let (mut zip, parts) = crate::frozen::sheet_parts(path).ok_or("cannot read the saved file")?;
+    let mut changed: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     let mut defined = String::new();
-    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-    let mut zip =
-        zip::ZipArchive::new(std::io::Cursor::new(&bytes[..])).map_err(|e| e.to_string())?;
     for (i, f) in filters.iter().enumerate() {
         let (Some(f), Some(Some(part))) = (f, parts.get(i)) else {
             continue;
         };
         let xml = read_part(&mut zip, part)?;
-        changed.insert(part.clone(), sheet_with_filter(&xml, f)?);
+        changed.insert(part.clone(), sheet_with_filter(&xml, f)?.into_bytes());
         let Some(filter) = f.filter else { continue };
         let name = names.get(i).ok_or("sheet name missing")?;
         defined.push_str(&format!(
@@ -184,49 +181,11 @@ pub fn write_filters(
     let workbook = read_part(&mut zip, "xl/workbook.xml")?;
     changed.insert(
         "xl/workbook.xml".into(),
-        workbook_with_names(&workbook, &defined)?,
+        workbook_with_names(&workbook, &defined)?.into_bytes(),
     );
 
-    let tmp = path.with_extension("ferrosheet-filter.xlsx");
-    let result = (|| -> Result<(), String> {
-        let file = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
-        let mut out = zip::ZipWriter::new(std::io::BufWriter::new(file));
-        let options = zip::write::SimpleFileOptions::default()
-            .compression_method(zip::CompressionMethod::Deflated);
-        for i in 0..zip.len() {
-            let entry = zip.by_index_raw(i).map_err(|e| e.to_string())?;
-            let name = entry.name().map_err(|e| e.to_string())?.into_owned();
-            match changed.get(&name) {
-                Some(xml) => {
-                    drop(entry);
-                    out.start_file(name, options).map_err(|e| e.to_string())?;
-                    out.write_all(xml.as_bytes()).map_err(|e| e.to_string())?;
-                }
-                None => out.raw_copy_file(entry).map_err(|e| e.to_string())?,
-            }
-        }
-        out.finish().map_err(|e| e.to_string())?;
-        Ok(())
-    })();
-    match result {
-        Ok(()) => std::fs::rename(&tmp, path).map_err(|e| e.to_string()),
-        Err(e) => {
-            let _ = std::fs::remove_file(&tmp);
-            Err(e)
-        }
-    }
-}
-
-fn read_part<R: Read + std::io::Seek>(
-    zip: &mut zip::ZipArchive<R>,
-    name: &str,
-) -> Result<String, String> {
-    let mut s = String::new();
-    zip.by_name(name)
-        .map_err(|e| e.to_string())?
-        .read_to_string(&mut s)
-        .map_err(|e| e.to_string())?;
-    Ok(s)
+    drop(zip);
+    crate::package::rewrite(path, changed)
 }
 
 /// `A1:D10` for the filter's range.
@@ -308,7 +267,7 @@ fn sheet_with_filter(xml: &str, f: &SheetFilter) -> Result<String, String> {
 }
 
 /// Byte range of the `sheetData` element.
-fn sheet_data(xml: &str) -> Option<(usize, usize)> {
+pub(crate) fn sheet_data(xml: &str) -> Option<(usize, usize)> {
     let start = xml.find("<sheetData")?;
     let open_end = start + xml[start..].find('>')? + 1;
     if xml[..open_end].ends_with("/>") {

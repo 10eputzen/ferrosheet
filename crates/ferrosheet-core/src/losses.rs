@@ -1,7 +1,7 @@
 //! What saving an `.xlsx` in place would drop. The editing engine writes cells, styles,
 //! number formats, merged cells, column widths, row heights, frozen panes, hyperlinks,
-//! conditional formatting and names, and ferrosheet adds filters; the parts listed here
-//! are neither read nor written.
+//! conditional formatting and names, and ferrosheet adds filters and input rules; the
+//! parts listed here are neither read nor written.
 
 use std::io::Read;
 use std::path::Path;
@@ -21,9 +21,9 @@ pub enum Loss {
     PivotTables,
 }
 
-/// What saving over `path` would lose, in a fixed order. Empty for files that are not
-/// `.xlsx` or cannot be read (saving reports those problems itself).
-pub fn save_losses(path: &Path) -> Vec<Loss> {
+/// What saving the `.xlsx` at `path` loses whatever is edited, in a fixed order. Empty for
+/// files that cannot be read. What depends on the edits is up to [`crate::keep`].
+pub(crate) fn fixed_losses(path: &Path) -> Vec<Loss> {
     let Ok(file) = std::fs::File::open(path) else {
         return Vec::new();
     };
@@ -60,9 +60,6 @@ pub fn save_losses(path: &Path) -> Vec<Loss> {
         let mut xml = String::new();
         if f.read_to_string(&mut xml).is_err() {
             continue;
-        }
-        if xml.contains("<dataValidation") || xml.contains(":dataValidation") {
-            found.push(Loss::Validation);
         }
         // Filters with value lists are written back; conditions (greater than, top 10,
         // colour, date groups) are not.

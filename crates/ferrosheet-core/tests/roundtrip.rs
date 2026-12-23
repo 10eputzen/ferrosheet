@@ -6,12 +6,10 @@ use std::path::{Path, PathBuf};
 
 use std::collections::BTreeSet;
 
-use ferrosheet_core::{
-    EditSession, Locale, Loss, SheetFilter, Workbook, save_losses, write_filters, xlsx_filter,
-};
+use ferrosheet_core::{EditSession, Lines, Locale, Loss, SheetFilter, Workbook, xlsx_filter};
 use rust_xlsxwriter::{
     Chart, ChartType, Color, ConditionalFormatCell, ConditionalFormatCellRule, DataValidation,
-    FilterCondition, FilterCriteria, Format, FormatBorder, Note, Table, Url,
+    FilterCondition, FilterCriteria, Format, FormatBorder, Note, Sparkline, Table, Url,
 };
 
 fn tmp(name: &str) -> PathBuf {
@@ -27,6 +25,13 @@ fn part(path: &Path, name: &str) -> String {
     let mut s = String::new();
     zip.by_name(name).unwrap().read_to_string(&mut s).unwrap();
     s
+}
+
+/// What saving the file unchanged would lose.
+fn losses(path: &Path) -> Vec<Loss> {
+    EditSession::open_xlsx(path, Locale::Invariant)
+        .unwrap()
+        .losses()
 }
 
 /// A workbook with the formatting people use, plus the parts saving drops.
@@ -80,7 +85,7 @@ fn saving_in_place_keeps_cell_formatting_and_layout() {
     rich(&path, true);
     let mut s = EditSession::open_xlsx(&path, Locale::Invariant).unwrap();
     s.set_input(0, 30, 0, "edited").unwrap();
-    s.save_xlsx(&path).unwrap();
+    s.save_xlsx(&path, &[]).unwrap();
 
     let sheet = part(&path, "xl/worksheets/sheet1.xml");
     let styles = part(&path, "xl/styles.xml");
@@ -92,6 +97,8 @@ fn saving_in_place_keeps_cell_formatting_and_layout() {
         "xSplit=\"1\" ySplit=\"1\"",
         "<hyperlink ref=\"A9\"",
         "<conditionalFormatting sqref=\"A16\">",
+        "<dataValidation type=\"list\" allowBlank=\"1\" showInputMessage=\"1\" showErrorMessage=\"1\" sqref=\"A8\"><formula1>\"a,b\"</formula1></dataValidation>",
+        "<pageMargins ",
     ] {
         assert!(sheet.contains(kept), "{kept}");
     }
@@ -107,16 +114,10 @@ fn saving_in_place_keeps_cell_formatting_and_layout() {
     assert!(book.contains("<definedName name=\"Amount\">Data!$A$4</definedName>"));
 
     // The rest is gone, which the warning before saving said.
-    for lost in [
-        "<dataValidation",
-        "<autoFilter",
-        "<tablePart",
-        "<drawing",
-        "<legacyDrawing",
-    ] {
+    for lost in ["<autoFilter", "<tablePart", "<drawing", "<legacyDrawing"] {
         assert!(!sheet.contains(lost), "{lost}");
     }
-    assert!(save_losses(&path).is_empty());
+    assert_eq!(losses(&path), []);
 }
 
 #[test]
@@ -124,19 +125,12 @@ fn the_parts_saving_drops_are_found_before_saving() {
     let path = tmp("roundtrip-losses.xlsx");
     rich(&path, true);
     assert_eq!(
-        save_losses(&path),
-        [
-            Loss::Comments,
-            Loss::Validation,
-            Loss::Filter,
-            Loss::Tables,
-            Loss::Drawings
-        ]
+        losses(&path),
+        [Loss::Comments, Loss::Filter, Loss::Tables, Loss::Drawings]
     );
     let plain = tmp("roundtrip-plain.xlsx");
     rich(&plain, false);
-    assert!(save_losses(&plain).is_empty());
-    assert!(save_losses(&tmp("does-not-exist.xlsx")).is_empty());
+    assert_eq!(losses(&plain), []);
 }
 
 /// A list with an AutoFilter on its first column that keeps "East" and empty cells.
@@ -176,7 +170,7 @@ fn autofilter_is_read_and_written_back() {
     let path = tmp("roundtrip-filter.xlsx");
     filtered(&path);
     // value lists are no loss any more
-    assert!(save_losses(&path).is_empty());
+    assert_eq!(losses(&path), []);
 
     let mut wb = Workbook::open(&path, Locale::Invariant).unwrap();
     let sheet = wb.load_sheet(0).unwrap();
@@ -193,13 +187,12 @@ fn autofilter_is_read_and_written_back() {
     // Edit and save in place: the engine drops the filter, ferrosheet adds it again.
     let mut s = EditSession::open_xlsx(&path, Locale::Invariant).unwrap();
     s.set_input(0, 1, 1, "10").unwrap();
-    s.save_xlsx(&path).unwrap();
     let sf = SheetFilter {
         filter: Some(&f),
         hidden: &hidden,
         shown: f.data_rows(),
     };
-    write_filters(&path, &s.sheet_names(), &[Some(sf), None]).unwrap();
+    s.save_xlsx(&path, &[Some(sf), None]).unwrap();
 
     let xml = part(&path, "xl/worksheets/sheet1.xml");
     assert!(xml.contains(r#"<autoFilter ref="A1:B5">"#), "{xml}");
@@ -232,7 +225,7 @@ fn turning_the_filter_off_shows_its_rows_again() {
     filtered(&path);
     let range = xlsx_filter(&path, 0).unwrap().data_rows();
     let s = EditSession::open_xlsx(&path, Locale::Invariant).unwrap();
-    s.save_xlsx(&path).unwrap();
+    s.save_xlsx(&path, &[]).unwrap();
     // the engine keeps the hidden row it read
     assert!(part(&path, "xl/worksheets/sheet1.xml").contains("hidden=\"1\""));
     let none = BTreeSet::new();
@@ -241,7 +234,7 @@ fn turning_the_filter_off_shows_its_rows_again() {
         hidden: &none,
         shown: range,
     };
-    write_filters(&path, &s.sheet_names(), &[Some(sf), None]).unwrap();
+    s.save_xlsx(&path, &[Some(sf), None]).unwrap();
     let xml = part(&path, "xl/worksheets/sheet1.xml");
     assert!(
         !xml.contains("hidden=\"1\"") && !xml.contains("<autoFilter"),
@@ -249,4 +242,159 @@ fn turning_the_filter_off_shows_its_rows_again() {
     );
     assert!(!part(&path, "xl/workbook.xml").contains("_FilterDatabase"));
     assert_eq!(xlsx_filter(&path, 0), None);
+}
+
+/// Two sheets with input rules that point to cells here, there and at lines that move.
+fn with_rules(path: &Path) {
+    let mut wb = rust_xlsxwriter::Workbook::new();
+    let ws = wb.add_worksheet();
+    ws.set_name("Form").unwrap();
+    ws.write(0, 0, "Head").unwrap();
+    let list = DataValidation::new().allow_list_formula("Lists!$A$2:$A$4".into());
+    let list = list.set_input_title("Pick <one>").unwrap();
+    ws.add_data_validation(1, 0, 9, 0, &list).unwrap();
+    let rule = DataValidation::new().allow_custom("=B2>$D$1".into());
+    ws.add_data_validation(1, 1, 9, 1, &rule).unwrap();
+    ws.add_sparkline(1, 5, &Sparkline::new().set_range(("Lists", 1, 0, 3, 0)))
+        .unwrap();
+    ws.set_tab_color(Color::RGB(0x00B050));
+    ws.set_landscape()
+        .set_paper_size(9)
+        .set_print_fit_to_pages(1, 0);
+    ws.set_header("&CReport")
+        .set_print_center_horizontally(true);
+    ws.set_page_breaks(&[5]).unwrap();
+    let ws = wb.add_worksheet();
+    ws.set_name("Lists").unwrap();
+    for r in 1..4 {
+        ws.write(r, 0, r).unwrap();
+    }
+    wb.save(path).unwrap();
+}
+
+fn rules(path: &Path) -> Vec<(String, String)> {
+    let xml = part(path, "xl/worksheets/sheet1.xml");
+    let re = regex::Regex::new(
+        r#"<dataValidation [^>]*sqref="([^"]*)"[^>]*><formula1>([^<]*)</formula1>"#,
+    )
+    .unwrap();
+    re.captures_iter(&xml)
+        .map(|c| (c[1].to_owned(), c[2].to_owned()))
+        .collect()
+}
+
+fn pairs(want: &[(&str, &str)]) -> Vec<(String, String)> {
+    want.iter()
+        .map(|(a, b)| ((*a).to_owned(), (*b).to_owned()))
+        .collect()
+}
+
+#[test]
+fn issue_6_rules_and_print_settings_survive_saving() {
+    let path = tmp("keep-rules.xlsx");
+    with_rules(&path);
+    let before = part(&path, "xl/worksheets/sheet1.xml");
+    let s = EditSession::open_xlsx(&path, Locale::Invariant).unwrap();
+    assert_eq!(s.losses(), []);
+    s.save_xlsx(&path, &[]).unwrap();
+    let after = part(&path, "xl/worksheets/sheet1.xml");
+    let element = |xml: &str, name: &str| {
+        let from = xml.find(&format!("<{name}")).expect(name);
+        let end = xml[from..].find(&format!("</{name}>"));
+        let len = end.unwrap_or_else(|| xml[from..].find("/>").unwrap());
+        xml[from..from + len].to_owned()
+    };
+    for name in [
+        "sheetPr",
+        "dataValidations",
+        "printOptions",
+        "pageMargins",
+        "pageSetup",
+        "headerFooter",
+        "rowBreaks",
+        "x14:sparkline>",
+    ] {
+        let name = name.trim_end_matches('>');
+        assert_eq!(element(&after, name), element(&before, name), "{name}");
+    }
+    // in the order the schema wants
+    let at = |t: &str| after.find(t).unwrap();
+    let order = [
+        "<sheetPr",
+        "<dimension",
+        "<sheetData",
+        "<dataValidations",
+        "<printOptions",
+        "<pageMargins",
+        "<pageSetup",
+        "<headerFooter",
+        "<rowBreaks",
+        "<extLst",
+    ];
+    assert!(order.is_sorted_by_key(|t| at(t)), "{after}");
+    // the second sheet had none of it
+    assert!(!part(&path, "xl/worksheets/sheet2.xml").contains("dataValidation"));
+    // what was written can be read and saved again
+    let s = EditSession::open_xlsx(&path, Locale::Invariant).unwrap();
+    s.save_xlsx(&path, &[]).unwrap();
+    assert_eq!(part(&path, "xl/worksheets/sheet1.xml"), after);
+}
+
+#[test]
+fn issue_6_rules_follow_moved_lines_and_renamed_sheets() {
+    let path = tmp("keep-rules-moved.xlsx");
+    let out = tmp("keep-rules-moved-out.xlsx");
+    with_rules(&path);
+    let mut s = EditSession::open_xlsx(&path, Locale::Invariant).unwrap();
+    s.insert_lines(0, Lines::Rows, 0, 2).unwrap();
+    s.insert_lines(1, Lines::Rows, 2, 1).unwrap();
+    s.rename_sheet(1, "New list").unwrap();
+    s.save_xlsx(&out, &[]).unwrap();
+    assert_eq!(
+        rules(&out),
+        pairs(&[("A4:A12", "'New list'!$A$2:$A$5"), ("B4:B12", "B4&gt;$D$3"),])
+    );
+    let xml = part(&out, "xl/worksheets/sheet1.xml");
+    assert!(
+        xml.contains("<xm:f>'New list'!A2:A5</xm:f><xm:sqref>F4</xm:sqref>"),
+        "{xml}"
+    );
+    assert!(xml.contains("<brk id=\"7\""), "{xml}");
+
+    // Saving in between changes nothing: undo leads back to the file as it was.
+    for _ in 0..3 {
+        assert!(s.undo());
+    }
+    s.save_xlsx(&out, &[]).unwrap();
+    let old = pairs(&[("A2:A10", "Lists!$A$2:$A$4"), ("B2:B10", "B2&gt;$D$1")]);
+    assert_eq!(rules(&out), old);
+
+    // Rules of deleted cells go without a warning, the others stay.
+    s.delete_lines(0, Lines::Cols, 0, 1).unwrap();
+    s.delete_lines(0, Lines::Rows, 1, 2).unwrap();
+    assert_eq!(s.losses(), []);
+    s.save_xlsx(&out, &[]).unwrap();
+    assert_eq!(rules(&out), pairs(&[("A2:A8", "A2&gt;$C$1")]));
+}
+
+#[test]
+fn issue_6_rules_do_not_move_to_a_new_sheet_with_the_same_id() {
+    let path = tmp("keep-rules-sheets.xlsx");
+    let out = tmp("keep-rules-sheets-out.xlsx");
+    let mut wb = rust_xlsxwriter::Workbook::new();
+    wb.add_worksheet().write(0, 0, 1).unwrap();
+    let list = DataValidation::new().allow_list_strings(&["a"]).unwrap();
+    let ws = wb.add_worksheet();
+    ws.add_data_validation(0, 0, 0, 0, &list).unwrap();
+    wb.save(&path).unwrap();
+    let mut s = EditSession::open_xlsx(&path, Locale::Invariant).unwrap();
+    let ids = s.sheet_ids();
+    s.delete_sheet(1).unwrap();
+    s.add_sheet().unwrap();
+    assert_eq!(s.sheet_ids(), ids);
+    s.save_xlsx(&out, &[]).unwrap();
+    assert!(!part(&out, "xl/worksheets/sheet2.xml").contains("dataValidation"));
+    assert!(s.undo() && s.undo());
+    s.save_xlsx(&out, &[]).unwrap();
+    assert!(part(&out, "xl/worksheets/sheet2.xml").contains("<dataValidation "));
 }

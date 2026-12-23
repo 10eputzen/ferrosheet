@@ -161,6 +161,8 @@ struct Doc {
     pending: VecDeque<Op>,
     /// Changed since opened or saved.
     dirty: bool,
+    /// What the file already lost by saving, after a warning or into a copy.
+    accepted: Vec<Loss>,
     /// Sizes of deleted rows/columns, one entry per deletion on the undo stack (newest last).
     removed: Vec<grid::Removed>,
     /// The cells last copied here, to paste them with formulas and formatting.
@@ -486,6 +488,7 @@ impl App {
             text_format: None,
             engine: Engine::Ready(Box::new(session)),
             pending: VecDeque::new(),
+            accepted: Vec::new(),
             removed: Vec::new(),
             dirty: false,
             copied: None,
@@ -519,6 +522,7 @@ impl App {
             text_format: None,
             engine: Engine::Idle,
             pending: VecDeque::new(),
+            accepted: Vec::new(),
             removed: Vec::new(),
             dirty: false,
             copied: None,
@@ -3351,6 +3355,13 @@ mod tests {
         path
     }
 
+    /// What saving the file unchanged would lose.
+    fn file_losses(path: &Path) -> Vec<ferrosheet_core::Loss> {
+        ferrosheet_core::EditSession::open_xlsx(path, Locale::Invariant)
+            .unwrap()
+            .losses()
+    }
+
     fn edit_a1(h: &mut Harness<'_, App>, n: f64) {
         select(h, 0, 0);
         h.event(Event::Text(n.to_string()));
@@ -3374,13 +3385,13 @@ mod tests {
         h.run();
         assert!(h.state().lossy.is_none());
         assert!(h.state().dirty());
-        assert_eq!(ferrosheet_core::save_losses(&path), losses);
+        assert_eq!(file_losses(&path), losses);
 
         h.key_press_modifiers(Modifiers::COMMAND, Key::S);
         h.run();
         h.get_by_label(text::save_anyway()).click();
         settle(&mut h, |app| !app.dirty());
-        assert!(ferrosheet_core::save_losses(&path).is_empty());
+        assert_eq!(file_losses(&path), []);
         let mut wb = Workbook::open(&path, Locale::Invariant).unwrap();
         assert_eq!(
             wb.load_sheet(0).unwrap().value(0, 0),

@@ -187,7 +187,13 @@ impl AutoFilter {
 
 /// The lines `lo..=hi` after `count` lines were inserted or deleted at `at`; `None` when
 /// all of them were deleted.
-fn shift_range(lo: u32, hi: u32, insert: bool, at: u32, count: u32) -> Option<(u32, u32)> {
+pub(crate) fn shift_range(
+    lo: u32,
+    hi: u32,
+    insert: bool,
+    at: u32,
+    count: u32,
+) -> Option<(u32, u32)> {
     if insert {
         return Some(if at <= lo {
             (lo.saturating_add(count), hi.saturating_add(count))
