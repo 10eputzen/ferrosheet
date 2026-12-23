@@ -2617,8 +2617,8 @@ fn screenshot(ctx: &egui::Context) {
     }
     let ctx2 = ctx.clone();
     ctx.request_screenshot(move |img| {
-        let [w, h] = img.size;
-        let bytes: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_array()).collect();
+        let [w, h] = img.resolution();
+        let bytes: Vec<u8> = img.pixels().iter().flat_map(|c| c.to_array()).collect();
         image::save_buffer(&path, &bytes, w as u32, h as u32, image::ColorType::Rgba8)
             .expect("save screenshot");
         ctx2.send_viewport_cmd(egui::ViewportCommand::Close);
