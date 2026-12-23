@@ -99,15 +99,34 @@ pub struct LineChange {
     pub count: u32,
 }
 
+/// Rows a sort put in another order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Sorted {
+    pub sheet_id: u32,
+    /// First row and the columns that moved with the rows.
+    pub first: u32,
+    pub cols: (u32, u32),
+    /// For each row its new place, both counted from `first`.
+    pub to: Vec<u32>,
+}
+
+/// What moved cells of a sheet to other places.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Move {
+    Lines(LineChange),
+    Sorted(Sorted),
+}
+
 /// Formulas of a sheet by (row, col), each starting with `=`.
 type Formulas = HashMap<(u32, u32), String>;
 
 /// One entry of the model's undo history, as far as the display cares: whether it moved
 /// the cells of a sheet (inserted or deleted lines), so the whole sheet has to be shown anew.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Step {
     Cells,
     Moved(LineChange),
+    Sorted(Sorted),
     /// A sheet was added, with this id. The id may have belonged to a deleted sheet.
     Added(u32),
 }
@@ -155,8 +174,18 @@ impl EditSession {
     /// names, widths), so saving keeps as much as possible.
     pub fn open_xlsx(path: &Path, locale: Locale) -> Result<EditSession, String> {
         let file = path.to_str().ok_or("path is not valid Unicode")?;
-        let model = ironcalc::import::load_from_xlsx(file, locale_id(locale), TIMEZONE, LANGUAGE)
-            .map_err(|e| e.to_string())?;
+        let locale_id = locale_id(locale);
+        let model = match keep::without_comments(path) {
+            Some(bytes) => {
+                let name = path.file_stem().unwrap_or_default().to_string_lossy();
+                let book =
+                    ironcalc::import::load_from_xlsx_bytes(&bytes, &name, locale_id, TIMEZONE)
+                        .map_err(|e| e.to_string())?;
+                Model::from_workbook(book, LANGUAGE)?
+            }
+            None => ironcalc::import::load_from_xlsx(file, locale_id, TIMEZONE, LANGUAGE)
+                .map_err(|e| e.to_string())?,
+        };
         let mut session = EditSession::new(model, locale);
         session.original = Original::read(path, &session.sheets_by_name());
         Ok(session)
@@ -247,11 +276,11 @@ impl EditSession {
     }
 
     fn done_n(&mut self, step: Step, entries: usize) {
-        self.undo_steps.push((step, entries));
-        self.redo_steps.clear();
-        if let Step::Moved(c) = step {
+        if let Step::Moved(c) = &step {
             self.relayout(c.sheet_id);
         }
+        self.undo_steps.push((step, entries));
+        self.redo_steps.clear();
     }
 
     /// Cells moved: formulas now sit elsewhere, and the sheet is shown anew.
@@ -772,10 +801,14 @@ impl EditSession {
         } else {
             &mut self.undo_steps
         };
+        let moved = match &step {
+            Step::Moved(c) => Some(*c),
+            _ => None,
+        };
         to.push((step, entries));
-        if let Step::Moved(c) = step {
+        if let Some(c) = moved {
             self.relayout(c.sheet_id);
-            self.stepped = Some(c);
+            self.stepped = moved;
         }
         true
     }
@@ -883,12 +916,13 @@ impl EditSession {
             .collect()
     }
 
-    /// Rows and columns inserted or deleted on the sheet `id` since the model was built.
-    fn line_changes(&self, id: u32) -> Vec<LineChange> {
+    /// What moved cells of the sheet `id` since the model was built, in order.
+    fn moves(&self, id: u32) -> Vec<Move> {
         self.undo_steps
             .iter()
             .filter_map(|(step, _)| match step {
-                Step::Moved(c) if c.sheet_id == id => Some(*c),
+                Step::Moved(c) if c.sheet_id == id => Some(Move::Lines(*c)),
+                Step::Sorted(s) if s.sheet_id == id => Some(Move::Sorted(s.clone())),
                 _ => None,
             })
             .collect()
@@ -903,7 +937,7 @@ impl EditSession {
                 return None;
             }
             let at = names.iter().position(|(_, i)| *i == id)?;
-            Some((at, names[at].0.clone(), self.line_changes(id)))
+            Some((at, names[at].0.clone(), self.moves(id)))
         })
     }
 

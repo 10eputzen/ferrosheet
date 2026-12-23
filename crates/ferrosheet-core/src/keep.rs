@@ -1,5 +1,5 @@
 //! Carrying over what the editing engine drops: it neither reads nor writes input rules
-//! (drop-down lists), sparklines and print settings. They are read from the original
+//! (drop-down lists), comments, sparklines and print settings. They are read from the original
 //! file when editing starts and added to every file saved from it.
 
 use std::collections::BTreeMap;
@@ -9,16 +9,25 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
+mod comments;
+mod parts;
 mod shift;
 mod xml;
 
 use crate::Loss;
-use crate::edit::{LineChange, Lines};
+use crate::edit::{LineChange, Lines, Move};
 use crate::package::{read_part, rewrite};
+use parts::{Parts, Rel, rels_path};
 use shift::{SheetNow, Sheets};
 use xml::Node;
 
 const MAIN_NS: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+
+/// How the relationship types of comments and what belongs to them end.
+const COMMENTS: &str = "/comments";
+const THREADS: &str = "/threadedComment";
+const VML: &str = "/vmlDrawing";
+const PERSONS: &str = "/person";
 
 /// The elements of a worksheet in the order the schema wants them.
 const ORDER: [&str; 39] = [
@@ -76,6 +85,10 @@ const MAX_PART: u64 = 2 << 30;
 #[derive(Default)]
 pub(crate) struct Original {
     sheets: Vec<OriginalSheet>,
+    /// Parts the sheets refer to.
+    parts: Parts,
+    /// The people who wrote threaded comments.
+    persons: Vec<Rel>,
     /// Lost whatever is edited.
     lost: Vec<Loss>,
 }
@@ -91,6 +104,10 @@ struct OriginalSheet {
     extensions: Vec<Node>,
     /// Has input rules that could not be read.
     unreadable: bool,
+    /// Notes, threaded comments and the drawing with the boxes of the notes.
+    comments: Vec<Rel>,
+    /// Has comments that could not be read.
+    comments_lost: bool,
 }
 
 /// Where the sheets of the original file are now.
@@ -105,7 +122,46 @@ pub(crate) struct Placed {
 struct Additions {
     elements: Vec<Node>,
     extensions: Vec<Node>,
+    /// Relationships of the sheet.
+    rels: Vec<Rel>,
+    /// Parts to add, with their text where it changed.
+    parts: BTreeMap<String, Option<Vec<u8>>>,
     lost: Vec<Loss>,
+}
+
+impl Additions {
+    fn is_empty(&self) -> bool {
+        self.elements.is_empty() && self.extensions.is_empty() && self.rels.is_empty()
+    }
+
+    /// Adds the part `rel` points to and all it needs. Returns the id the sheet can refer
+    /// to it by.
+    fn part(&mut self, rel: &Rel, parts: &Parts, text: Option<String>) -> String {
+        for path in parts.with_needs(&rel.target) {
+            self.parts.entry(path).or_insert(None);
+        }
+        if let Some(text) = text {
+            self.parts
+                .insert(rel.target.clone(), Some(text.into_bytes()));
+        }
+        // not to clash with the engine's own `rId1`, `rId2`, …
+        let id = format!("rIdKept{}", self.rels.len() + 1);
+        self.rels.push(Rel {
+            id: id.clone(),
+            ..rel.clone()
+        });
+        id
+    }
+}
+
+/// An element such as `<drawing r:id="…"/>`.
+fn refers(name: &str, id: String) -> Node {
+    // the prefix is declared by the engine on the sheet
+    Node {
+        name: name.to_owned(),
+        attrs: vec![("r:id".to_owned(), id)],
+        children: Vec::new(),
+    }
 }
 
 impl Original {
@@ -114,20 +170,45 @@ impl Original {
         let (mut zip, parts) = crate::frozen::sheet_parts(path)?;
         let names = sheet_names(&read_part(&mut zip, "xl/workbook.xml").ok()?);
         let mut out = Original {
-            sheets: Vec::new(),
             lost: crate::losses::fixed_losses(path),
+            ..Original::default()
         };
+        let workbook = "xl/workbook.xml";
+        if let Some(rels) = parts::text(&mut zip, &rels_path(workbook)) {
+            let rels = parts::read_rels(workbook, &rels).unwrap_or_default();
+            for r in rels.into_iter().filter(|r| r.kind.ends_with(PERSONS)) {
+                if out.parts.take(&mut zip, &r.target) {
+                    out.persons.push(r);
+                }
+            }
+        }
         for (name, part) in names.into_iter().zip(parts) {
             let Some((_, id)) = sheets.iter().find(|(n, _)| *n == name) else {
                 continue;
             };
+            let rels = part.as_ref().and_then(|part| {
+                let rels = parts::text(&mut zip, &rels_path(part))?;
+                parts::read_rels(part, &rels)
+            });
             let text = part.and_then(|part| {
                 let mut s = String::new();
                 let entry = zip.by_name(&part).ok()?;
                 entry.take(MAX_PART).read_to_string(&mut s).ok()?;
                 Some(s)
             });
-            let mut sheet = text.map(|t| read_sheet(&t)).unwrap_or_default();
+            let mut sheet = text.as_ref().map(|t| read_sheet(t)).unwrap_or_default();
+            let boxes = text.and_then(|t| legacy_drawing(&t));
+            for r in rels.unwrap_or_default() {
+                let wanted = r.kind.ends_with(COMMENTS)
+                    || r.kind.ends_with(THREADS)
+                    || (r.kind.ends_with(VML) && Some(&r.id) == boxes.as_ref());
+                if !wanted {
+                } else if out.parts.take(&mut zip, &r.target) {
+                    sheet.comments.push(r);
+                } else {
+                    sheet.comments_lost = true;
+                }
+            }
             sheet.name = name;
             sheet.id = *id;
             out.sheets.push(sheet);
@@ -136,12 +217,12 @@ impl Original {
     }
 
     /// `now` tells for a sheet id its position, name and moved lines, if it still exists.
-    pub fn place(&self, now: impl Fn(u32) -> Option<(usize, String, Vec<LineChange>)>) -> Placed {
+    pub fn place(&self, now: impl Fn(u32) -> Option<(usize, String, Vec<Move>)>) -> Placed {
         let mut at = Vec::new();
         let mut sheets = Vec::new();
         for s in &self.sheets {
             let (pos, now) = match now(s.id) {
-                Some((pos, name, changes)) => (Some(pos), Some(SheetNow { name, changes })),
+                Some((pos, name, moves)) => (Some(pos), Some(SheetNow::new(name, moves))),
                 None => (None, None),
             };
             at.push(pos);
@@ -168,9 +249,11 @@ impl Original {
         let (mut zip, parts) =
             crate::frozen::sheet_parts(path).ok_or("cannot read the saved file")?;
         let mut changed = BTreeMap::new();
+        let mut new_parts = BTreeMap::new();
+        let mut persons = false;
         for (i, at) in placed.at.iter().enumerate() {
-            let add = self.additions(i, placed);
-            if add.elements.is_empty() && add.extensions.is_empty() {
+            let mut add = self.additions(i, placed);
+            if add.is_empty() {
                 continue;
             }
             let Some(Some(part)) = at.and_then(|at| parts.get(at)) else {
@@ -179,6 +262,39 @@ impl Original {
             let sheet = read_part(&mut zip, part)?;
             let sheet = with_elements(&sheet, &add).ok_or("cannot read the saved sheet")?;
             changed.insert(part.clone(), sheet.into_bytes());
+            if !add.rels.is_empty() {
+                let path = rels_path(part);
+                let old = zip.index_for_name(&path).is_some();
+                let old = old.then(|| read_part(&mut zip, &path)).transpose()?;
+                let rels = parts::with_rels(part, old.as_deref(), &add.rels)
+                    .ok_or("cannot read the saved relationships")?;
+                changed.insert(path, rels.into_bytes());
+            }
+            new_parts.append(&mut add.parts);
+            if add.rels.iter().any(|r| r.kind.ends_with(THREADS)) {
+                persons = true;
+            }
+        }
+        if persons {
+            let book = "xl/workbook.xml";
+            let path = rels_path(book);
+            let mut people = Additions::default();
+            for r in &self.persons {
+                people.part(r, &self.parts, None);
+            }
+            let rels = parts::with_rels(book, Some(&read_part(&mut zip, &path)?), &people.rels)
+                .ok_or("cannot read the saved relationships")?;
+            changed.insert(path, rels.into_bytes());
+            new_parts.append(&mut people.parts);
+        }
+        if !new_parts.is_empty() {
+            let types = "[Content_Types].xml";
+            let list = read_part(&mut zip, types)?;
+            let list = self
+                .parts
+                .add(new_parts, &list, &mut changed)
+                .ok_or("cannot read the saved list of parts")?;
+            changed.insert(types.to_owned(), list.into_bytes());
         }
         drop(zip);
         if changed.is_empty() {
@@ -220,8 +336,74 @@ impl Original {
                 add.extensions.push(e);
             }
         }
+        if sheet.comments_lost || self.comments(sheet, now, &mut add).is_none() {
+            add.lost.push(Loss::Comments);
+        }
         add
     }
+
+    /// Adds the comments of `sheet`. `None` when they cannot be moved with their cells.
+    fn comments(&self, sheet: &OriginalSheet, now: &SheetNow, add: &mut Additions) -> Option<()> {
+        let mut texts = Vec::new();
+        let mut boxes = None;
+        for rel in &sheet.comments {
+            let text = self.parts.text(&rel.target)?;
+            if rel.kind.ends_with(VML) {
+                boxes = Some((rel, text));
+                continue;
+            }
+            let (new, any) = comments::texts(text, &now.moves)?;
+            if any {
+                texts.push((rel, new));
+            }
+        }
+        // Without notes the drawing holds only what is not kept (buttons, objects).
+        if texts.is_empty() {
+            return Some(());
+        }
+        let boxes = match boxes {
+            Some((rel, text)) => match comments::shapes(text, &now.moves) {
+                Some(new) => Some((rel, Some(new))),
+                // Some programs write HTML into these drawings, which is no XML. As long
+                // as nothing moved, one that only holds notes can stay as it is.
+                None if now.moves.is_empty()
+                    && text.matches("ObjectType=").count()
+                        == text.matches("ObjectType=\"Note\"").count() =>
+                {
+                    Some((rel, None))
+                }
+                None => return None,
+            },
+            None => None,
+        };
+        for (rel, new) in texts {
+            add.part(rel, &self.parts, Some(new));
+        }
+        if let Some((rel, new)) = boxes {
+            let id = add.part(rel, &self.parts, new);
+            add.elements.push(refers("legacyDrawing", id));
+        }
+        Some(())
+    }
+}
+
+/// The package at `path` without its notes, if it has any. The editing engine has no use
+/// for them and cannot open files that name their part by its full path, as openpyxl does.
+pub(crate) fn without_comments(path: &Path) -> Option<Vec<u8>> {
+    let (mut zip, sheets) = crate::frozen::sheet_parts(path)?;
+    let mut changed = BTreeMap::new();
+    for part in sheets.iter().flatten() {
+        let path = rels_path(part);
+        let new = parts::text(&mut zip, &path).and_then(|t| parts::without_comments(&t));
+        if let Some(new) = new {
+            changed.insert(path, new.into_bytes());
+        }
+    }
+    if changed.is_empty() {
+        return None;
+    }
+    let out = crate::package::copy(&mut zip, std::io::Cursor::new(Vec::new()), changed);
+    Some(out.ok()?.into_inner())
 }
 
 /// The names in `workbook.xml`, in order.
@@ -251,6 +433,16 @@ fn cells_end(xml: &str) -> Option<usize> {
         Regex::new(r"</(?:\w+:)?sheetData\s*>|<(?:\w+:)?sheetData\s*/>").expect("valid regex")
     });
     END.find(xml).map(|m| m.end())
+}
+
+/// The relationship of the drawing with the boxes of the notes in a sheet part.
+fn legacy_drawing(xml: &str) -> Option<String> {
+    static TAG: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"<(?:\w+:)?legacyDrawing\s[^>]*?\w+:id\s*=\s*["']([^"']*)["']"#)
+            .expect("valid regex")
+    });
+    let after = &xml[cells_end(xml)?..];
+    TAG.captures(after).map(|c| c[1].to_owned())
 }
 
 /// Takes what is to be kept out of the sheet part `xml`.
@@ -537,7 +729,7 @@ mod tests {
         sheet.name = "S".into();
         Original {
             sheets: vec![sheet],
-            lost: Vec::new(),
+            ..Original::default()
         }
     }
 
@@ -551,7 +743,7 @@ mod tests {
                 at: 0,
                 count: 1,
             };
-            Some((0, "S".into(), vec![change]))
+            Some((0, "S".into(), vec![Move::Lines(change)]))
         })
     }
 

@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use ironcalc::base::ClipboardData;
 use ironcalc::base::expressions::types::Area;
 
-use super::{EditSession, Step, bounds};
+use super::{EditSession, Sorted, Step, bounds};
 use crate::{Selection, SortKey, sort_order_multi};
 
 impl EditSession {
@@ -114,7 +114,17 @@ impl EditSession {
         self.model.resume_evaluation();
         self.model.evaluate();
         if entries > 0 {
-            self.done_n(Step::Cells, entries);
+            let mut to = vec![0; order.len()];
+            for (at, &from) in order.iter().enumerate() {
+                to[from] = at as u32;
+            }
+            let sorted = self.sheet_id(sheet).map(|sheet_id| Sorted {
+                sheet_id,
+                first: r0,
+                cols: (c0, c1),
+                to,
+            });
+            self.done_n(sorted.map_or(Step::Cells, Step::Sorted), entries);
         }
         self.watch(sheet, r0, c0, r1, c1);
         result.map(|()| moves.len())

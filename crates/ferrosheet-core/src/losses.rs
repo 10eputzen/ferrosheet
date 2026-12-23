@@ -1,7 +1,7 @@
 //! What saving an `.xlsx` in place would drop. The editing engine writes cells, styles,
 //! number formats, merged cells, column widths, row heights, frozen panes, hyperlinks,
-//! conditional formatting and names, and ferrosheet adds filters and input rules; the
-//! parts listed here are neither read nor written.
+//! conditional formatting and names, and ferrosheet adds filters, input rules and
+//! comments; the parts listed here are neither read nor written.
 
 use std::io::Read;
 use std::path::Path;
@@ -34,9 +34,7 @@ pub(crate) fn fixed_losses(path: &Path) -> Vec<Loss> {
     let mut sheets = Vec::new();
     for name in zip.file_names().flatten() {
         let n = name.to_ascii_lowercase();
-        let loss = if n.starts_with("xl/comments") || n.starts_with("xl/threadedcomments/") {
-            Some(Loss::Comments)
-        } else if n.starts_with("xl/tables/") {
+        let loss = if n.starts_with("xl/tables/") {
             Some(Loss::Tables)
         } else if n.starts_with("xl/charts/")
             || n.starts_with("xl/media/")
