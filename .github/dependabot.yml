@@ -6,6 +6,10 @@ updates:
       interval: monthly
     cooldown:
       default-days: 7
+    groups:
+      # init and analyze must run the same version, single updates turn CodeQL red.
+      codeql:
+        patterns: ["github/codeql-action*"]
   # Security updates arrive right away (repository setting); this groups the rest into one PR a month.
   - package-ecosystem: cargo
     directory: /
