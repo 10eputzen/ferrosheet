@@ -11,7 +11,7 @@ Spreadsheet functions (SUM, VLOOKUP, …) have their own list: [function parity]
 | Open xls, xlsx, xlsm, xlsb, ods | ✅ | ✅ |
 | Open csv, tsv | ✅ (import dialog) | ✅ delimiter, encoding and decimals detected, no dialog; codes with leading zeros stay text |
 | Open other formats (Numbers, dbf, html, xml, Lotus) | ✅ | ❌ |
-| Save | all formats | 🟡 xlsx and csv in place, other formats as `.xlsx`. An xlsx keeps values, formulas, cell formatting, number formats, merged cells, widths, heights, frozen panes, links, conditional formatting, names and AutoFilters with value lists; comments, drop-downs, filter conditions (greater than, top 10, colour), tables, charts/pictures, pivot tables and print settings are lost, and ferrosheet warns before overwriting such a file |
+| Save | all formats | 🟡 xlsx and csv in place, other formats as `.xlsx`. An xlsx keeps values, formulas, cell formatting, number formats, merged cells, widths, heights, frozen panes, links, conditional formatting, names and AutoFilters with value lists; comments, drop-downs, tables, charts/pictures, pivot tables, print settings and sheet protection; filter conditions (greater than, top 10, colour) are lost, and ferrosheet warns before overwriting such a file |
 | Export PDF, html | ✅ | 🟡 PDF of the sheet or selection on A4 portrait; no html |
 | Password-protected files | ✅ | ❌ |
 | Templates | ✅ | ❌ |
@@ -22,7 +22,7 @@ Spreadsheet functions (SUM, VLOOKUP, …) have their own list: [function parity]
 | **Viewing** | | |
 | Multiple sheets, switch with Ctrl+PgUp/PgDn | ✅ | ✅ |
 | Cell values: numbers, text, dates, durations, booleans, errors | ✅ | ✅ |
-| Number formats from the file (currency, custom) | ✅ | 🟡 default formats only (German or neutral, by system language) |
+| Number formats from the file (currency, custom) | ✅ | 🟡 xlsx, xls, xlsb and ods: currency, percent, thousands, exponents, custom formats with sections and conditions; no fractions, no colours such as `[Red]`, dates always in the default format |
 | Cell formatting from the file (fonts, colours, borders) | ✅ | 🟡 xlsx, xls, xlsb and ods: fill, text colour, size, bold, italic, horizontal alignment, merged cells, column widths and row heights; no borders or font faces |
 | Merged cells | ✅ | ❌ |
 | Freeze panes | ✅ | ✅ top row, first column or at the cursor (*View → Freeze panes*); read from xlsx files. Changing them is not saved yet |

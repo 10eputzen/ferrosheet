@@ -14,6 +14,7 @@ use ironcalc::base::types::{Color, HorizontalAlignment};
 use ironcalc::base::{Model, UserModel};
 
 use crate::keep::{self, Original};
+use crate::numfmt::NumFmt;
 use crate::xlsx_filter::write_filters;
 use crate::{
     CellError, CellPos, CellStyle, CellValue, HAlign, Locale, Loss, Query, Selection, Sheet,
@@ -929,7 +930,7 @@ impl EditSession {
             IcValue::Number(n) if is_general(&num_fmt) => (CellValue::Number(n), None),
             IcValue::Number(n) => (
                 CellValue::Number(n),
-                model.get_formatted_cell_value(s, row, col).ok(),
+                NumFmt::parse(&num_fmt).and_then(|f| f.apply(n, self.locale)),
             ),
         };
         CellUpdate {

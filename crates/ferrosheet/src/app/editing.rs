@@ -853,7 +853,7 @@ impl App {
                 .formulas
                 .get(&(pos.row, pos.col))
                 .cloned()
-                .unwrap_or_else(|| v.sheet.display(pos.row, pos.col).into_owned()),
+                .unwrap_or_else(|| v.sheet.plain(pos.row, pos.col).into_owned()),
         };
         let text = typed.unwrap_or_else(|| original.clone());
         v.grid.edit = Some(CellEdit::new(pos, original, text));

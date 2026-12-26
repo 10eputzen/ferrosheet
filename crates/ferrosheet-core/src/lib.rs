@@ -10,6 +10,7 @@ mod frozen;
 mod keep;
 mod layout;
 mod losses;
+mod numfmt;
 mod ods;
 mod package;
 mod pdf;

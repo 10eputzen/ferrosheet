@@ -8,6 +8,7 @@ use std::path::Path;
 use regex::Regex;
 
 use crate::layout::{Layout, chars_to_px, points_to_px};
+use crate::numfmt::builtin;
 use crate::sheet::FileStyles;
 use crate::styles::Palette;
 use crate::xls::indexed_color;
@@ -288,20 +289,31 @@ struct Font {
 
 #[derive(Default)]
 struct Styles {
-    /// Look of each cell format (`BrtXF` in the cell formats list).
-    looks: Vec<CellStyle>,
+    /// Look and number format code of each cell format (`BrtXF` in the cell formats list).
+    looks: Vec<(CellStyle, String)>,
 }
 
 impl Styles {
     fn read(part: impl Read, theme: &[[u8; 3]]) -> Styles {
         let mut fonts: Vec<Font> = Vec::new();
         let mut fills: Vec<Option<[u8; 3]>> = Vec::new();
-        let mut xfs: Vec<(u16, u16, Option<HAlign>)> = Vec::new();
+        let mut xfs: Vec<(u16, u16, Option<HAlign>, u16)> = Vec::new();
+        let mut formats: HashMap<u16, String> = HashMap::new();
         let mut in_cell_xfs = false;
         let mut buf = Vec::new();
         let mut records = Records::new(part);
         while let Some(typ) = records.next(&mut buf) {
             match typ {
+                0x002C => {
+                    // BrtFmt
+                    if let (Some(id), Some(n)) = (u16_at(&buf, 0), u32_at(&buf, 2))
+                        && let Some(code) = buf.get(6..).and_then(|b| b.get(..n as usize * 2))
+                    {
+                        let units = code.as_chunks::<2>().0.iter();
+                        let units: Vec<u16> = units.map(|&c| u16::from_le_bytes(c)).collect();
+                        formats.insert(id, String::from_utf16_lossy(&units));
+                    }
+                }
                 0x002B => {
                     // BrtFont
                     let Some(height) = u16_at(&buf, 0) else {
@@ -338,7 +350,7 @@ impl Styles {
                         3 => Some(HAlign::Right),
                         _ => None,
                     };
-                    xfs.push((font, fill, align));
+                    xfs.push((font, fill, align, u16_at(&buf, 2).unwrap_or(0)));
                 }
                 _ => {}
             }
@@ -346,7 +358,7 @@ impl Styles {
         let base = fonts.first().map(|f| f.height);
         let looks = xfs
             .into_iter()
-            .map(|(font, fill, align)| {
+            .map(|(font, fill, align, format)| {
                 let mut out = CellStyle {
                     align,
                     fill: fills
@@ -365,7 +377,8 @@ impl Styles {
                         .filter(|&s| s > 0 && s != 110 && Some(f.height) != base)
                         .map(|s| s.min(4090));
                 }
-                out
+                let code = formats.get(&format).cloned();
+                (out, code.unwrap_or_else(|| builtin(format).to_owned()))
             })
             .collect();
         Styles { looks }
@@ -374,7 +387,7 @@ impl Styles {
     /// Formats, merged cells and sizes from a sheet part.
     fn sheet(&self, part: impl Read, rows: u32, cols: u32) -> XlsbLook {
         let mut palette = Palette::new();
-        let ids_of: Vec<u16> = self.looks.iter().map(|&s| palette.id(s)).collect();
+        let ids_of: Vec<u16> = self.looks.iter().map(|(s, f)| palette.id(*s, f)).collect();
         let mut ids: Vec<u16> = Vec::new();
         let mut merges = Vec::new();
         let mut layout = Layout::default();
@@ -555,13 +568,32 @@ mod tests {
     }
 
     #[test]
+    fn issue_103_number_formats_are_read() {
+        let mut part = Vec::new();
+        let code = "0.0 \"kg\"";
+        let mut fmt = 170u16.to_le_bytes().to_vec();
+        fmt.extend((code.len() as u32).to_le_bytes());
+        fmt.extend(code.encode_utf16().flat_map(u16::to_le_bytes));
+        record(&mut part, 0x2C, &fmt);
+        part.extend([0xE9, 0x04, 0]); // BrtBeginCellXFs
+        for id in [0u8, 170, 10] {
+            let mut xf = [0; 16];
+            xf[2] = id;
+            record(&mut part, 0x2F, &xf);
+        }
+        let styles = Styles::read(&part[..], &[]);
+        let codes: Vec<&str> = styles.looks.iter().map(|(_, f)| f.as_str()).collect();
+        assert_eq!(codes, ["", code, "0.00%"]);
+    }
+
+    #[test]
     fn short_cells_follow_the_last_column() {
         let bold = CellStyle {
             bold: true,
             ..CellStyle::default()
         };
         let styles = Styles {
-            looks: vec![CellStyle::default(), bold],
+            looks: vec![(CellStyle::default(), String::new()), (bold, String::new())],
         };
         let mut part = Vec::new();
         let row = |r: u32| {
