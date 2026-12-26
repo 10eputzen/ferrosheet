@@ -58,6 +58,8 @@ struct Style {
     /// Points.
     size: Option<f64>,
     align: Option<Option<HAlign>>,
+    /// Name of the number format.
+    format: Option<String>,
     /// Pixels.
     width: Option<f64>,
     height: Option<f64>,
@@ -69,6 +71,8 @@ struct Styles {
     by_name: HashMap<(Family, String), Style>,
     /// The document's default cell style (`style:default-style`).
     default_cell: Style,
+    /// Number formats.
+    formats: HashMap<String, Format>,
 }
 
 impl Styles {
@@ -81,6 +85,7 @@ impl Styles {
     fn read_until<R: std::io::BufRead>(&mut self, xml: &mut Reader<R>, stop: Option<&str>) {
         let mut buf = Vec::new();
         let mut current: Option<(Family, Option<String>, Style)> = None;
+        let mut format: Option<(String, Format)> = None;
         loop {
             let (e, empty) = match xml.read_event_into(&mut buf) {
                 Ok(Event::Start(e)) => (e, false),
@@ -93,16 +98,36 @@ impl Styles {
                     if matches!(name.as_ref(), "style" | "default-style") {
                         self.finish(current.take());
                     }
+                    if FORMATS.contains(&name.as_ref()) {
+                        self.formats.extend(format.take());
+                    } else if let Some((_, f)) = &mut format {
+                        f.text = Text::None;
+                    }
                     buf.clear();
                     continue;
                 }
                 Ok(Event::Eof) | Err(_) => return,
+                Ok(Event::Text(t)) => {
+                    if let Some((_, f)) = &mut format {
+                        f.push_text(&t);
+                    }
+                    buf.clear();
+                    continue;
+                }
                 Ok(_) => {
                     buf.clear();
                     continue;
                 }
             };
             match e.local_name().as_ref() {
+                tag if FORMATS.contains(&tag) => {
+                    let percent = tag == "percentage-style";
+                    let new = Format {
+                        percent,
+                        ..Format::default()
+                    };
+                    format = attr(&e, "name").map(|n| (n, new)).filter(|_| !empty);
+                }
                 tag @ ("style" | "default-style") => {
                     let family = match attr(&e, "family").as_deref() {
                         Some("table-cell") => Family::Cell,
@@ -113,6 +138,7 @@ impl Styles {
                     let name = (tag == "style").then(|| attr(&e, "name")).flatten();
                     let style = Style {
                         parent: attr(&e, "parent-style-name"),
+                        format: attr(&e, "data-style-name"),
                         ..Style::default()
                     };
                     current = Some((family, name, style));
@@ -123,6 +149,8 @@ impl Styles {
                 tag => {
                     if let Some((_, _, style)) = &mut current {
                         properties(tag, &e, style);
+                    } else if let Some((_, f)) = &mut format {
+                        f.element(tag, &e, empty);
                     }
                 }
             }
@@ -158,6 +186,121 @@ impl Styles {
     }
 }
 
+/// The elements that hold a number format; dates and times are values of their own.
+const FORMATS: [&str; 4] = [
+    "number-style",
+    "currency-style",
+    "percentage-style",
+    "text-style",
+];
+
+/// A number format, turned into the code Excel has for it.
+#[derive(Default)]
+struct Format {
+    code: String,
+    /// Other formats for some numbers: condition (`>=0`) and name.
+    maps: Vec<(String, String)>,
+    percent: bool,
+    /// Has something there is no code for.
+    unknown: bool,
+    text: Text,
+}
+
+/// What the text that comes next in a number format is.
+#[derive(Default, PartialEq)]
+enum Text {
+    #[default]
+    None,
+    Literal,
+}
+
+impl Format {
+    fn element(&mut self, tag: &str, e: &BytesStart, empty: bool) {
+        let count = |name: &str| attr(e, name)?.trim().parse::<usize>().ok();
+        // more is no real format, see `NumFmt::parse`
+        let digits = |n: usize, c: &str| c.repeat(n.min(100));
+        match tag {
+            "text" | "currency-symbol" if !empty => self.text = Text::Literal,
+            "number" | "scientific-number" => {
+                let Some(places) = count("decimal-places") else {
+                    self.code.push_str("General");
+                    return;
+                };
+                let int = count("min-integer-digits").unwrap_or(0);
+                let mut whole = digits(int, "0");
+                if int == 0 {
+                    whole.push('#');
+                }
+                if attr(e, "grouping").as_deref() == Some("true") {
+                    whole.insert_str(0, "#,");
+                    let missing = 3usize.saturating_sub(int.max(1));
+                    whole.insert_str(2, &"#".repeat(missing));
+                }
+                self.code.push_str(&whole);
+                if places > 0 {
+                    let fixed = count("min-decimal-places").unwrap_or(places).min(places);
+                    self.code.push('.');
+                    self.code.push_str(&digits(fixed, "0"));
+                    self.code.push_str(&digits(places - fixed, "#"));
+                }
+                if tag == "scientific-number" {
+                    self.code.push_str("E+");
+                    let exponent = count("min-exponent-digits").unwrap_or(1);
+                    self.code.push_str(&digits(exponent.max(1), "0"));
+                }
+                match attr(e, "display-factor").as_deref() {
+                    None | Some("1") => {}
+                    Some("1000") => self.code.push(','),
+                    Some("1000000") => self.code.push_str(",,"),
+                    _ => self.unknown = true,
+                }
+            }
+            "text-content" => self.code.push('@'),
+            "map" => {
+                let condition = attr(e, "condition").unwrap_or_default();
+                let condition = condition.replace("&lt;", "<").replace("&gt;", ">");
+                match (
+                    condition.strip_prefix("value()"),
+                    attr(e, "apply-style-name"),
+                ) {
+                    (Some(c), Some(name)) => {
+                        self.maps.push((c.replace("!=", "<>"), name));
+                    }
+                    _ => self.unknown = true,
+                }
+            }
+            "text" | "currency-symbol" | "text-properties" | "fill-character" => {}
+            _ => self.unknown = true,
+        }
+    }
+
+    fn push_text(&mut self, text: &str) {
+        if self.text == Text::None {
+            return;
+        }
+        for c in text.chars() {
+            if !(self.percent && c == '%') {
+                self.code.push('\\');
+            }
+            self.code.push(c);
+        }
+    }
+}
+
+impl Styles {
+    /// The code of the number format `name`.
+    fn code(&self, name: &str) -> Option<String> {
+        let format = self.formats.get(name).filter(|f| !f.unknown)?;
+        let mut code = String::new();
+        for (condition, name) in &format.maps {
+            let part = self.formats.get(name).filter(|f| !f.unknown)?;
+            code.push_str(&format!("[{condition}]{};", part.code));
+        }
+        code.push_str(&format.code);
+        Some(code)
+    }
+}
+
 /// Fills what `out` leaves open from `from`.
 fn inherit(out: &mut Style, from: &Style) {
     out.bold = out.bold.or(from.bold);
@@ -166,6 +309,7 @@ fn inherit(out: &mut Style, from: &Style) {
     out.fill = out.fill.or(from.fill);
     out.size = out.size.or(from.size);
     out.align = out.align.or(from.align);
+    out.format = out.format.take().or_else(|| from.format.clone());
     out.width = out.width.or(from.width);
     if out.height.is_none() {
         out.height = from.height;
@@ -470,7 +614,8 @@ impl Body {
             size,
             align: s.align.flatten(),
         };
-        let id = self.palette.id(look);
+        let code = s.format.and_then(|f| self.styles.code(&f));
+        let id = self.palette.id(look, code.as_deref().unwrap_or_default());
         self.looks.insert(name.to_owned(), id);
         id
     }

@@ -6,6 +6,7 @@ use calamine::{FillPattern, FontStyle, HorizontalAlignment, Style, StyleRange};
 
 use crate::CellPos;
 use crate::layout::{chars_to_px, points_to_px};
+use crate::numfmt::NumFmt;
 use crate::sheet::FileStyles;
 use crate::{CellStyle, HAlign, Layout};
 
@@ -47,46 +48,62 @@ pub(crate) fn convert(style: &Style) -> CellStyle {
     out
 }
 
-/// Collects distinct styles; id 0 is the default style.
+/// Collects distinct looks (style and number format); id 0 is the default one.
 pub(crate) struct Palette {
-    ids: HashMap<CellStyle, u16>,
-    styles: Vec<CellStyle>,
+    ids: HashMap<(CellStyle, String), u16>,
+    looks: FileStyles,
 }
 
 impl Palette {
     pub fn new() -> Palette {
         Palette {
-            ids: HashMap::from([(CellStyle::default(), 0)]),
-            styles: vec![CellStyle::default()],
+            ids: HashMap::from([((CellStyle::default(), String::new()), 0)]),
+            looks: FileStyles {
+                palette: vec![CellStyle::default()],
+                formats: vec![None],
+                ids: Vec::new(),
+            },
         }
     }
 
-    pub fn id(&mut self, style: CellStyle) -> u16 {
-        if let Some(&id) = self.ids.get(&style) {
+    /// `code` is the number format as Excel writes it, empty for the general one.
+    pub fn id(&mut self, style: CellStyle, code: &str) -> u16 {
+        let format = NumFmt::parse(code);
+        let code = if format.is_some() { code } else { "" };
+        let key = (style, code.to_owned());
+        if let Some(&id) = self.ids.get(&key) {
             return id;
         }
-        let Ok(id) = u16::try_from(self.styles.len()) else {
+        let Ok(id) = u16::try_from(self.looks.palette.len()) else {
             return 0; // more distinct looks than anyone can tell apart
         };
-        self.styles.push(style);
-        self.ids.insert(style, id);
+        self.looks.palette.push(style);
+        self.looks.formats.push(format);
+        self.ids.insert(key, id);
         id
     }
 
-    pub fn styles(&self) -> &[CellStyle] {
-        &self.styles
+    /// The looks so far for cells with these `ids`.
+    pub fn with_ids(&self, ids: Vec<u16>) -> FileStyles {
+        FileStyles {
+            ids,
+            ..self.looks.clone()
+        }
     }
 
     /// Palette ids for a workbook's style records, in their order.
     pub fn ids_for(&mut self, records: &[Style]) -> Vec<u16> {
-        records.iter().map(|s| self.id(convert(s))).collect()
+        records.iter().map(|s| self.id_of(s)).collect()
+    }
+
+    fn id_of(&mut self, record: &Style) -> u16 {
+        let format = record.number_format.as_ref();
+        let code = format.map_or("", |f| f.format_code.as_str());
+        self.id(convert(record), code)
     }
 
     pub fn finish(self, ids: Vec<u16>) -> FileStyles {
-        FileStyles {
-            palette: self.styles,
-            ids,
-        }
+        FileStyles { ids, ..self.looks }
     }
 }
 
@@ -102,7 +119,7 @@ pub(crate) fn from_range(range: &StyleRange, rows: u32, cols: u32) -> FileStyles
         }
         let id = *seen
             .entry(style as *const Style)
-            .or_insert_with(|| palette.id(convert(style)));
+            .or_insert_with(|| palette.id_of(style));
         if id != 0 {
             if ids.is_empty() {
                 ids = vec![0; rows as usize * cols as usize];

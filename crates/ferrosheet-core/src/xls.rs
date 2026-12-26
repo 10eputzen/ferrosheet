@@ -1,10 +1,12 @@
 //! Cell formats, column widths and row heights of `.xls` files (BIFF8, Excel 97–2003).
 //! calamine reads the values and merged cells only, so this walks the records itself.
 
+use std::collections::HashMap;
 use std::io::Read;
 use std::path::Path;
 
 use crate::layout::{Layout, points_to_px};
+use crate::numfmt::builtin;
 use crate::sheet::FileStyles;
 use crate::styles::Palette;
 use crate::{CellStyle, HAlign};
@@ -62,6 +64,8 @@ struct Font {
 
 struct Xf {
     font: u16,
+    /// Id of the number format.
+    format: u16,
     align: Option<HAlign>,
     /// Colour index of a solid fill.
     fill: Option<u16>,
@@ -71,6 +75,8 @@ struct Xf {
 struct Globals {
     fonts: Vec<Font>,
     xfs: Vec<Xf>,
+    /// Codes of the number formats the workbook defines, by id.
+    formats: HashMap<u16, String>,
     palette: Vec<[u8; 3]>,
     /// Sheet name and stream offset of its records.
     sheets: Vec<(String, usize)>,
@@ -86,6 +92,7 @@ impl Globals {
         let mut g = Globals {
             fonts: Vec::new(),
             xfs: Vec::new(),
+            formats: HashMap::new(),
             palette: DEFAULT_PALETTE.to_vec(),
             sheets: Vec::new(),
         };
@@ -103,6 +110,14 @@ impl Globals {
                         bold: u16_at(b, 6).is_some_and(|w| w >= 600),
                     });
                 }
+                0x041E => {
+                    // FORMAT
+                    if let (Some(id), Some(n)) = (u16_at(b, 0), u16_at(b, 2))
+                        && let Some(code) = characters(b, 4, n as usize)
+                    {
+                        g.formats.insert(id, code);
+                    }
+                }
                 0x00E0 => {
                     // XF
                     let (Some(font), Some(&align), Some(pattern), Some(colors)) =
@@ -112,6 +127,7 @@ impl Globals {
                     };
                     g.xfs.push(Xf {
                         font,
+                        format: u16_at(b, 2).unwrap_or(0),
                         align: match align & 0x07 {
                             1 => Some(HAlign::Left),
                             2 | 6 => Some(HAlign::Center),
@@ -198,7 +214,12 @@ impl Globals {
             let Some(slot) = looks.get_mut(xf as usize) else {
                 return;
             };
-            let id = *slot.get_or_insert_with(|| palette.id(self.style(&self.xfs[xf as usize])));
+            let id = *slot.get_or_insert_with(|| {
+                let xf = &self.xfs[xf as usize];
+                let code = self.formats.get(&xf.format);
+                let code = code.map_or_else(|| builtin(xf.format), String::as_str);
+                palette.id(self.style(xf), code)
+            });
             if id != 0 {
                 if ids.is_empty() {
                     *ids = vec![0; rows as usize * cols as usize];
@@ -290,9 +311,13 @@ fn px_of_width(w: u16) -> f64 {
 
 /// A `ShortXLUnicodeString` at `at`: length byte, flags byte, characters.
 fn short_string(b: &[u8], at: usize) -> Option<String> {
-    let n = *b.get(at)? as usize;
-    let wide = b.get(at + 1)? & 0x01 != 0;
-    let chars = b.get(at + 2..)?;
+    characters(b, at + 1, *b.get(at)? as usize)
+}
+
+/// `n` characters after the flags byte at `at`, which tells their width.
+fn characters(b: &[u8], at: usize, n: usize) -> Option<String> {
+    let wide = b.get(at)? & 0x01 != 0;
+    let chars = b.get(at + 1..)?;
     if wide {
         let units: Vec<u16> = chars
             .get(..n * 2)?

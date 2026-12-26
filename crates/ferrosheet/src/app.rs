@@ -1489,7 +1489,7 @@ impl App {
                                 .formulas
                                 .get(&(cur.row, cur.col))
                                 .cloned()
-                                .unwrap_or_else(|| v.sheet.display(cur.row, cur.col).into_owned());
+                                .unwrap_or_else(|| v.sheet.plain(cur.row, cur.col).into_owned());
                             &mut content
                         }
                     };
@@ -2754,6 +2754,22 @@ mod tests {
         assert_eq!(v.formulas[&(1, 3)], "=B2*C2*(1-G2)");
         assert_eq!(v.formulas[&(6, 3)], "=SUM(D2:D5)");
         assert!(h.state().error.is_none());
+    }
+
+    #[test]
+    fn issue_103_the_editor_starts_with_the_exact_number_not_the_formatted_one() {
+        let mut h = open(demo().with_file_name("numbers.xlsx"));
+        select(&mut h, 2, 0);
+        h.step();
+        let v = h.state_mut().active_view().unwrap();
+        assert_eq!(v.sheet.display(2, 0), "25%");
+        h.key_press(Key::F2);
+        settle(&mut h, |app| {
+            app.active_view().is_some_and(|v| v.grid.edit.is_some())
+        });
+        let v = h.state_mut().active_view().unwrap();
+        let text = v.grid.edit.as_ref().unwrap().text.clone();
+        assert_eq!(text, CellValue::Number(0.25).format(text::locale()));
     }
 
     #[test]

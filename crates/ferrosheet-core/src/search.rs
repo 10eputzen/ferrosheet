@@ -3,6 +3,7 @@
 
 use regex::{NoExpand, Regex, RegexBuilder};
 
+use crate::sheet::SEPARATOR;
 use crate::{CellPos, Sheet};
 
 /// What to look for.
@@ -55,9 +56,11 @@ impl Query {
     /// `s` is lower-cased when the query ignores case.
     fn matches(&self, s: &str) -> bool {
         match self {
+            // typed text never holds the separator, so there is no need to split
             Query::Text { text, .. } => s.contains(text.as_str()),
-            // A case-insensitive pattern matches the lower-cased text the same.
-            Query::Regex { re, .. } => re.is_match(s),
+            // A case-insensitive pattern matches the lower-cased text the same. A number is
+            // tried as shown and as typed, so that `^` and `$` work for both.
+            Query::Regex { re, .. } => s.split(SEPARATOR).any(|s| re.is_match(s)),
         }
     }
 
@@ -106,7 +109,7 @@ pub fn find_all(sheet: &Sheet, query: &Query) -> Vec<CellPos> {
         return (0..sheet.rows as usize * cols)
             .filter(|&i| {
                 let p = pos(i);
-                query.matches(&sheet.display(p.row, p.col))
+                query.matches(&sheet.searched(p.row, p.col))
             })
             .map(pos)
             .collect();

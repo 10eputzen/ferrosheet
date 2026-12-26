@@ -129,6 +129,26 @@ impl AutoFilter {
         self.columns.clear();
     }
 
+    /// Excel stores the allowed values as they are shown, other programs (and ferrosheet up
+    /// to 0.14) without the number format. Turns the latter into what `sheet` shows.
+    pub(crate) fn use_display(&mut self, sheet: &Sheet) {
+        let Some((r0, r1)) = self.data_rows() else {
+            return;
+        };
+        let last = r1.min(sheet.rows.saturating_sub(1));
+        for (&col, allowed) in &mut self.columns {
+            let mut shown = BTreeSet::new();
+            for r in r0..=last {
+                let plain = sheet.plain(r, col);
+                let text = sheet.display(r, col);
+                if text != plain && allowed.contains(plain.as_ref()) {
+                    shown.insert(text.into_owned());
+                }
+            }
+            allowed.append(&mut shown);
+        }
+    }
+
     /// Distinct display values in `col` across the data rows, with occurrence counts.
     /// Sorted case-insensitively, with empty (`""`) last.
     pub fn distinct_values(&self, sheet: &Sheet, col: u32) -> Vec<(String, usize)> {

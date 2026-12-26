@@ -5,6 +5,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::OnceLock;
 
+use crate::numfmt::NumFmt;
 use crate::{CellPos, CellValue, Layout, Locale, Selection};
 
 /// Horizontal alignment set on a cell; without one, numbers go right and text left.
@@ -33,6 +34,8 @@ pub struct CellStyle {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct FileStyles {
     pub palette: Vec<CellStyle>,
+    /// Number format that goes with each palette entry.
+    pub formats: Vec<Option<NumFmt>>,
     /// Row-major like the cells; empty when no cell has a style.
     pub ids: Vec<u16>,
 }
@@ -62,7 +65,8 @@ pub struct Sheet {
     pub cols: u32,
     cells: Vec<CellValue>,
     locale: Locale,
-    /// Display text from a number format of the cell (e.g. `1.234,50 €`), edited cells only.
+    /// Display text from a number format of the cell (e.g. `1.234,50 €`), edited cells
+    /// only; the others have theirs in `file_styles`.
     formatted: HashMap<(u32, u32), Box<str>>,
     /// Styles of edited cells; they win over `file_styles`.
     styles: HashMap<(u32, u32), CellStyle>,
@@ -130,10 +134,35 @@ impl Sheet {
         if let Some(s) = self.formatted.get(&(r, c)) {
             return Cow::Borrowed(s);
         }
+        let i = self.index(r, c);
+        if let Some(s) = i.and_then(|i| self.file_format(i)) {
+            return Cow::Owned(s);
+        }
+        self.plain(r, c)
+    }
+
+    /// The value at `(r, c)` as it is typed: like [`display`](Self::display), but without
+    /// the cell's number format, which may round or scale it.
+    pub fn plain(&self, r: u32, c: u32) -> Cow<'_, str> {
         match self.value(r, c) {
             CellValue::Text(s) => Cow::Borrowed(s),
             v => Cow::Owned(v.format(self.locale)),
         }
+    }
+
+    /// The number in cell `i` in the number format the file has for it.
+    fn file_format(&self, i: usize) -> Option<String> {
+        let CellValue::Number(n) = self.cells[i] else {
+            return None;
+        };
+        let id = *self.file_styles.ids.get(i)?;
+        let format = self.file_styles.formats.get(id as usize)?.as_ref()?;
+        format.apply(n, self.locale)
+    }
+
+    /// Whether some cell shows its value in a number format.
+    fn has_formats(&self) -> bool {
+        !self.formatted.is_empty() || self.file_styles.formats.iter().any(Option::is_some)
     }
 
     /// Non-ASCII characters present in the sheet's text cells, formatted values and name.
@@ -144,8 +173,10 @@ impl Sheet {
             _ => None,
         });
         let from_formatted = self.formatted.values().map(Box::as_ref);
+        let from_formats = self.file_styles.formats.iter().flatten();
         std::iter::once(self.name.as_str())
             .chain(from_cells)
+            .chain(from_formats.flat_map(NumFmt::literals))
             .chain(from_formatted)
             .flat_map(|s| s.chars())
             .filter(|c| !c.is_ascii())
@@ -184,7 +215,12 @@ impl Sheet {
     }
 
     pub(crate) fn with_filter(mut self, filter: Option<crate::AutoFilter>) -> Sheet {
-        self.filter = filter;
+        self.filter = filter.map(|mut f| {
+            if self.has_formats() {
+                f.use_display(&self);
+            }
+            f
+        });
         self
     }
 
@@ -363,29 +399,45 @@ impl Sheet {
         self.lower();
     }
 
-    /// Lower-cased display text of all cells, row-major. Built once.
+    /// Lower-cased [`searched`](Self::searched) text of all cells, row-major. Built once.
     pub(crate) fn lower(&self) -> &[Box<str>] {
         self.lower.get_or_init(|| {
             let cols = self.cols.max(1) as usize;
+            let formats = self.has_formats();
             self.cells
                 .iter()
                 .enumerate()
-                .map(|(i, v)| {
-                    let formatted = if self.formatted.is_empty() {
-                        None
-                    } else {
-                        self.formatted.get(&((i / cols) as u32, (i % cols) as u32))
-                    };
-                    match (formatted, v) {
-                        (Some(f), _) => f.to_lowercase().into_boxed_str(),
-                        (None, CellValue::Text(s)) => s.to_lowercase().into_boxed_str(),
-                        (None, v) => v.format(self.locale).to_lowercase().into_boxed_str(),
+                .map(|(i, v)| match v {
+                    CellValue::Empty => Box::default(),
+                    CellValue::Text(s) => s.to_lowercase().into_boxed_str(),
+                    _ if formats => {
+                        let text = self.searched((i / cols) as u32, (i % cols) as u32);
+                        text.to_lowercase().into_boxed_str()
                     }
+                    v => v.format(self.locale).to_lowercase().into_boxed_str(),
                 })
                 .collect()
         })
     }
+
+    /// What a search looks at in a cell: the text it shows and, where a number format
+    /// changes it, the plain value after a [`SEPARATOR`].
+    pub(crate) fn searched(&self, r: u32, c: u32) -> Cow<'_, str> {
+        let shown = self.display(r, c);
+        if !matches!(self.value(r, c), CellValue::Number(_)) {
+            return shown;
+        }
+        let plain = self.plain(r, c);
+        if shown == plain {
+            shown
+        } else {
+            Cow::Owned(format!("{shown}{SEPARATOR}{plain}"))
+        }
+    }
 }
+
+/// Between the two texts of a cell that a search looks at.
+pub(crate) const SEPARATOR: char = '\0';
 
 /// Row-major `items` of `old_cols` columns laid out in a `rows` × `cols` grid, padded
 /// with `pad`.

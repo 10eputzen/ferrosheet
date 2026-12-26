@@ -616,10 +616,7 @@ fn xlsx_cells(
             && let Some(send) = preview.take()
         {
             let (rows, cells, ids) = grid.head(PREVIEW_ROWS);
-            let first_styles = FileStyles {
-                palette: palette.styles().to_vec(),
-                ids,
-            };
+            let first_styles = palette.with_ids(ids);
             // the column widths sit at the start of the sheet part
             let head = guard(|| Ok(styles::xlsx_extras(path, idx, Some(1 << 16))))
                 .map(|e| e.layout)
