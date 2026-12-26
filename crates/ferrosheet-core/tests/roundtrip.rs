@@ -723,3 +723,109 @@ fn issue_6_pictures_and_the_sheet_background_stay() {
     };
     assert_eq!(media(&out), media(&path));
 }
+
+/// For each cell of a sheet part its `(locked, hidden)`, as the cell formats have it.
+fn cell_protection(path: &Path, sheet: &str) -> std::collections::BTreeMap<String, (bool, bool)> {
+    let styles = part(path, "xl/styles.xml");
+    let from = styles.find("<cellXfs").unwrap();
+    let xfs = &styles[from..styles.find("</cellXfs>").unwrap()];
+    let xfs: Vec<(bool, bool)> = xfs
+        .split("<xf ")
+        .skip(1)
+        .map(|xf| {
+            let has = |name: &str, values: [&str; 2]| {
+                let find = |v: &str| xf.contains(&format!("{name}=\"{v}\""));
+                values.into_iter().any(find)
+            };
+            (!has("locked", ["0", "false"]), has("hidden", ["1", "true"]))
+        })
+        .collect();
+    let cell = regex::Regex::new(r#"<c r="([A-Z]+[0-9]+)"([^>]*)>"#).unwrap();
+    let style = regex::Regex::new(r#"\bs="([0-9]+)""#).unwrap();
+    cell.captures_iter(&part(path, sheet))
+        .map(|c| {
+            // without a number it is the first format
+            let xf = style.captures(&c[2]).map_or(0, |s| s[1].parse().unwrap());
+            (c[1].to_owned(), xfs[xf])
+        })
+        .collect()
+}
+
+#[test]
+fn issue_88_protection_and_grid_lines_survive_saving() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/protected.xlsx");
+    let path = tmp("protected.xlsx");
+    // LibreOffice leaves out what is locked
+    let lock = |t: String| {
+        let new = "<workbookProtection lockStructure=\"1\"/>";
+        t.replace("<workbookProtection/>", new)
+    };
+    repack(&fixture, &path, &[("xl/workbook.xml", &lock)]);
+    let first = "xl/worksheets/sheet1.xml";
+    let before = cell_protection(&path, first);
+    assert_eq!(before["A1"], (true, false));
+    assert_eq!(before["A2"], (false, false));
+    assert_eq!(before["B2"], (true, true));
+
+    let out = tmp("keep-protection.xlsx");
+    let mut s = EditSession::open_xlsx(&path, Locale::Invariant).unwrap();
+    assert_eq!(s.losses(&[]), []);
+    // A restyled input cell stays one, and so does one that moves.
+    let a2 = ferrosheet_core::Selection::single(ferrosheet_core::CellPos::new(1, 0));
+    s.set_style(0, &a2, ferrosheet_core::StyleChange::Bold(true))
+        .unwrap();
+    s.insert_lines(0, Lines::Rows, 1, 1).unwrap();
+    s.save_xlsx(&out, &[]).unwrap();
+
+    let after = cell_protection(&out, first);
+    assert_eq!(after["A1"], (true, false));
+    assert_eq!(after["A3"], (false, false));
+    assert_eq!(after["A4"], (false, false));
+    assert_eq!(after["B3"], (true, true));
+    let sheet = part(&out, first);
+    assert!(sheet.contains("<sheetProtection "), "{sheet}");
+    assert!(sheet.find("<sheetProtection ") > sheet.find("</sheetData>"));
+    assert!(!part(&out, "xl/worksheets/sheet2.xml").contains("<sheetProtection"));
+    let book = part(&out, "xl/workbook.xml");
+    let lock = "<workbookProtection lockStructure=\"1\"/><bookViews>";
+    assert!(book.contains(lock), "{book}");
+    for sheet in [first, "xl/worksheets/sheet2.xml"] {
+        assert!(
+            !part(&out, sheet).contains("showGridLines=\"0\""),
+            "{sheet}"
+        );
+    }
+
+    // Saving again and again does not pile up fonts.
+    let fonts = |p: &Path| part(p, "xl/styles.xml").matches("<font>").count();
+    let again = tmp("keep-protection-again.xlsx");
+    let s = EditSession::open_xlsx(&out, Locale::Invariant).unwrap();
+    s.save_xlsx(&again, &[]).unwrap();
+    assert_eq!(fonts(&again), fonts(&out));
+    assert_eq!(cell_protection(&again, first), after);
+    assert!(!part(&again, "xl/styles.xml").contains("<family val=\"1"));
+}
+
+#[test]
+fn issue_88_ranges_with_their_own_password_move_with_their_cells() {
+    let path = tmp("keep-ranges.xlsx");
+    let mut wb = rust_xlsxwriter::Workbook::new();
+    let ws = wb.add_worksheet();
+    ws.write(4, 0, 1).unwrap();
+    ws.protect();
+    ws.unprotect_range(1, 0, 3, 0).unwrap();
+    wb.save(&path).unwrap();
+    let mut s = EditSession::open_xlsx(&path, Locale::Invariant).unwrap();
+    s.insert_lines(0, Lines::Rows, 0, 2).unwrap();
+    s.save_xlsx(&path, &[]).unwrap();
+    let sheet = part(&path, "xl/worksheets/sheet1.xml");
+    assert!(
+        sheet.contains(r#"<protectedRange sqref="A4:A6""#),
+        "{sheet}"
+    );
+    s.delete_lines(0, Lines::Rows, 2, 5).unwrap();
+    s.save_xlsx(&path, &[]).unwrap();
+    let sheet = part(&path, "xl/worksheets/sheet1.xml");
+    assert!(!sheet.contains("protectedRange"), "{sheet}");
+    assert!(sheet.contains("<sheetProtection "), "{sheet}");
+}

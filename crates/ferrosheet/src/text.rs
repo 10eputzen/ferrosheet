@@ -362,6 +362,7 @@ fn loss_name(l: Loss) -> &'static str {
             "charts, pictures or shapes",
         ),
         Loss::PivotTables => pick("Pivot-Tabellen", "pivot tables"),
+        Loss::Protection => pick("Blattschutz", "sheet protection"),
     }
 }
 

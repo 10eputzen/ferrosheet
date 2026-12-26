@@ -19,6 +19,8 @@ pub enum Loss {
     /// Charts, pictures and shapes.
     Drawings,
     PivotTables,
+    /// Protection of sheets against changes.
+    Protection,
 }
 
 /// What saving the `.xlsx` at `path` loses whatever is edited, in a fixed order. Empty for
