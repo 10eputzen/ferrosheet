@@ -1,6 +1,6 @@
 //! Carrying over what the editing engine drops: it neither reads nor writes input rules
-//! (drop-down lists), comments, sparklines, print settings, charts, pictures, tables and
-//! pivot tables. They are read from the original
+//! (drop-down lists), comments, sparklines, print settings, charts, pictures, tables,
+//! pivot tables and protection. They are read from the original
 //! file when editing starts and added to every file saved from it.
 
 use std::collections::BTreeMap;
@@ -15,6 +15,7 @@ mod drawings;
 mod objects;
 mod parts;
 mod pivots;
+mod protection;
 mod shift;
 mod tables;
 mod xml;
@@ -25,6 +26,8 @@ use crate::package::{read_part, rewrite};
 use parts::{Parts, Rel, rels_path};
 use shift::{SheetNow, Sheets};
 use xml::Node;
+
+const STYLES: &str = "xl/styles.xml";
 
 const MAIN_NS: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 
@@ -112,6 +115,8 @@ pub(crate) struct Original {
     persons: Vec<Rel>,
     /// The data behind pivot tables and the id each has in the workbook.
     caches: Vec<(String, Rel)>,
+    /// The `workbookProtection` element, which fixes the list of sheets.
+    protection: Option<Node>,
     /// Lost whatever is edited.
     lost: Vec<Loss>,
 }
@@ -125,6 +130,8 @@ struct OriginalSheet {
     elements: Vec<Node>,
     /// `ext` elements to add to the `extLst`.
     extensions: Vec<Node>,
+    /// Shows grid lines but says so in a way the engine takes for "off".
+    grid_lines: bool,
     /// Has input rules that could not be read.
     unreadable: bool,
     /// Notes, threaded comments and the drawing with the boxes of the notes.
@@ -200,14 +207,16 @@ impl Original {
     /// Reads the `.xlsx` at `path`; `sheets` are the names and ids the engine gave them.
     pub fn read(path: &Path, sheets: &[(String, u32)]) -> Option<Original> {
         let (mut zip, parts) = crate::frozen::sheet_parts(path)?;
-        let names = sheet_names(&read_part(&mut zip, "xl/workbook.xml").ok()?);
+        let book = read_part(&mut zip, "xl/workbook.xml").ok()?;
+        let names = sheet_names(&book);
         let mut out = Original {
+            protection: workbook_protection(&book),
             lost: crate::losses::fixed_losses(path),
             ..Original::default()
         };
         let workbook = "xl/workbook.xml";
         if let Some(rels) = parts::text(&mut zip, &rels_path(workbook)) {
-            let caches = cache_ids(&read_part(&mut zip, workbook).ok()?);
+            let caches = cache_ids(&book);
             for r in parts::read_rels(workbook, &rels).unwrap_or_default() {
                 let cache = caches.iter().find(|(_, id)| *id == r.id);
                 if !(cache.is_some() || r.kind.ends_with(PERSONS))
@@ -274,6 +283,11 @@ impl Original {
             out.sheets.push(sheet);
         }
         Some(out)
+    }
+
+    /// Ids of the sheets whose grid lines the engine must be told to show.
+    pub fn grid_lines(&self) -> impl Iterator<Item = u32> {
+        self.sheets.iter().filter(|s| s.grid_lines).map(|s| s.id)
     }
 
     /// `now` tells for a sheet id its position, name and moved lines, if it still exists,
@@ -367,6 +381,17 @@ impl Original {
                 book.part(r, &self.parts, None);
             }
         }
+        let workbook = "xl/workbook.xml";
+        if let Some(p) = &self.protection {
+            let text = read_part(&mut zip, workbook)?;
+            let at = text
+                .find("<bookViews")
+                .ok_or("cannot read the saved workbook")?;
+            let mut new = text[..at].to_owned();
+            p.write(&mut new);
+            new.push_str(&text[at..]);
+            changed.insert(workbook.to_owned(), new.into_bytes());
+        }
         let mut caches = String::new();
         for (number, r) in &self.caches {
             if new_parts.contains_key(&r.target) {
@@ -376,7 +401,6 @@ impl Original {
             }
         }
         if !book.rels.is_empty() {
-            let workbook = "xl/workbook.xml";
             let path = rels_path(workbook);
             let rels = read_part(&mut zip, &path)?;
             let rels = parts::with_rels(workbook, Some(&rels), &book.rels)
@@ -386,7 +410,10 @@ impl Original {
                 new_parts.entry(path).or_insert(text);
             }
             if !caches.is_empty() {
-                let text = read_part(&mut zip, workbook)?;
+                let text = match changed.remove(workbook) {
+                    Some(text) => String::from_utf8(text).map_err(|e| e.to_string())?,
+                    None => read_part(&mut zip, workbook)?,
+                };
                 let caches = format!("<pivotCaches>{caches}</pivotCaches>");
                 let text = parts::before_end(&text, "workbook", &caches)
                     .ok_or("cannot read the saved workbook")?;
@@ -428,6 +455,7 @@ impl Original {
             let mut e = e.clone();
             let keep = match e.local() {
                 "dataValidations" => home.rules(&mut e, &mut add.lost),
+                "protectedRanges" => home.ranges(&mut e, &mut add.lost),
                 "rowBreaks" => breaks(&mut e, &now.changes, Lines::Rows),
                 "colBreaks" => breaks(&mut e, &now.changes, Lines::Cols),
                 _ => true,
@@ -495,9 +523,19 @@ impl Original {
     }
 }
 
-/// The package at `path` without its notes, if it has any. The editing engine has no use
+/// The file as the editing engine gets it.
+#[derive(Default)]
+pub(crate) struct Prepared {
+    /// The package where it differs from the file.
+    pub bytes: Option<Vec<u8>>,
+    /// The protection of cells is noted in it, see [`restore_protection`].
+    pub protection: bool,
+}
+
+/// The package at `path` without its notes, if it has any: the editing engine has no use
 /// for them and cannot open files that name their part by its full path, as openpyxl does.
-pub(crate) fn without_comments(path: &Path) -> Option<Vec<u8>> {
+/// And with unlocked cells marked in a way the engine keeps.
+pub(crate) fn prepare(path: &Path) -> Option<Prepared> {
     let (mut zip, sheets) = crate::frozen::sheet_parts(path)?;
     let mut changed = BTreeMap::new();
     for part in sheets.iter().flatten() {
@@ -507,11 +545,56 @@ pub(crate) fn without_comments(path: &Path) -> Option<Vec<u8>> {
             changed.insert(path, new.into_bytes());
         }
     }
+    let styles = read_part(&mut zip, STYLES).ok();
+    let styles = styles.and_then(|t| protection::mark(&t));
+    let protection = styles.is_some();
+    if let Some(new) = styles {
+        changed.insert(STYLES.to_owned(), new.into_bytes());
+    }
     if changed.is_empty() {
         return None;
     }
     let out = crate::package::copy(&mut zip, std::io::Cursor::new(Vec::new()), changed);
-    Some(out.ok()?.into_inner())
+    Some(Prepared {
+        bytes: Some(out.ok()?.into_inner()),
+        protection,
+    })
+}
+
+/// Turns the marks of [`prepare`] in the file the engine wrote to `path` into the
+/// protection of cells again.
+pub(crate) fn restore_protection(path: &Path) -> Result<(), String> {
+    let (mut zip, _) = crate::frozen::sheet_parts(path).ok_or("cannot read the saved file")?;
+    let styles = read_part(&mut zip, STYLES)?;
+    drop(zip);
+    let styles = protection::unmark(&styles).ok_or("cannot read the saved styles")?;
+    rewrite(
+        path,
+        BTreeMap::from([(STYLES.to_owned(), styles.into_bytes())]),
+    )
+}
+
+/// The `workbookProtection` in `workbook.xml`, ready to stand in another one.
+fn workbook_protection(workbook: &str) -> Option<Node> {
+    static TAG: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"<(?:\w+:)?workbookProtection\s[^>]*>").expect("valid regex"));
+    let tag = TAG.find(workbook)?.as_str().trim_end_matches(['>', '/']);
+    let mut node = xml::element(&format!("{tag}/>"))?;
+    node.name = "workbookProtection".to_owned();
+    // prefixes are not declared in the saved workbook
+    node.attrs.retain(|(n, _)| !n.contains(':'));
+    Some(node)
+}
+
+/// Whether the sheet part `xml` turns its grid lines on with the word "true".
+fn grid_lines(xml: &str) -> bool {
+    static VIEW: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"<(?:\w+:)?(sheetView|sheetData)\b[^>]*>").expect("valid regex")
+    });
+    let view = VIEW.captures(xml).filter(|c| &c[1] == "sheetView");
+    view.and_then(|c| xml::element(&format!("{}/>", c[0].trim_end_matches(['>', '/']))))
+        .and_then(|v| v.attr("showGridLines"))
+        .is_some_and(|v| v.trim() == "true")
 }
 
 /// The names in `workbook.xml`, in order.
@@ -574,7 +657,10 @@ fn cache_ids(workbook: &str) -> Vec<(String, String)> {
 
 /// Takes what is to be kept out of the sheet part `xml`.
 fn read_sheet(xml: &str) -> OriginalSheet {
-    let mut out = OriginalSheet::default();
+    let mut out = OriginalSheet {
+        grid_lines: grid_lines(xml),
+        ..OriginalSheet::default()
+    };
     let has_rules = || xml.contains("dataValidation ") || xml.contains("dataValidation>");
     let parsed = (|| {
         let root = root(xml)?;
@@ -590,6 +676,9 @@ fn read_sheet(xml: &str) -> OriginalSheet {
     })();
     let Some((root, elements)) = parsed else {
         out.unreadable = has_rules();
+        if xml.contains("sheetProtection ") {
+            out.lost.push(Loss::Protection);
+        }
         return out;
     };
     let ignorable: Vec<String> = root
@@ -612,6 +701,10 @@ fn read_sheet(xml: &str) -> OriginalSheet {
             "dataValidations" => match take(text) {
                 Some(n) => out.elements.push(n),
                 None => out.unreadable = true,
+            },
+            "sheetProtection" | "protectedRanges" => match take(text) {
+                Some(n) => out.elements.push(n),
+                None => out.lost.push(Loss::Protection),
             },
             "printOptions" | "pageMargins" | "headerFooter" | "rowBreaks" | "colBreaks" => {
                 out.elements.extend(take(text));
@@ -738,6 +831,17 @@ impl Home<'_> {
             node.set_attr("count", &count.to_string());
         }
         any
+    }
+
+    /// Moves the ranges with a password of their own; `false` when none is left.
+    fn ranges(&self, list: &mut Node, lost: &mut Vec<Loss>) -> bool {
+        list.retain(|n| {
+            self.rule(n).unwrap_or_else(|| {
+                lost.push(Loss::Protection);
+                false
+            })
+        });
+        list.nodes().next().is_some()
     }
 
     /// Moves one rule. `Some(false)` when its cells are gone, `None` when it cannot be

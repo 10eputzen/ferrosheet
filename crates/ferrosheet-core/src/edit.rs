@@ -147,6 +147,8 @@ pub struct EditSession {
     stepped: Option<LineChange>,
     /// What the file has beyond what the model knows, to be saved again.
     original: Option<Original>,
+    /// The model has the protection of cells noted in its fonts (see `keep::prepare`).
+    cell_protection: bool,
 }
 
 fn locale_id(locale: Locale) -> &'static str {
@@ -175,7 +177,8 @@ impl EditSession {
     pub fn open_xlsx(path: &Path, locale: Locale) -> Result<EditSession, String> {
         let file = path.to_str().ok_or("path is not valid Unicode")?;
         let locale_id = locale_id(locale);
-        let model = match keep::without_comments(path) {
+        let prepared = keep::prepare(path).unwrap_or_default();
+        let mut model = match prepared.bytes {
             Some(bytes) => {
                 let name = path.file_stem().unwrap_or_default().to_string_lossy();
                 let book =
@@ -186,8 +189,20 @@ impl EditSession {
             None => ironcalc::import::load_from_xlsx(file, locale_id, TIMEZONE, LANGUAGE)
                 .map_err(|e| e.to_string())?,
         };
+        let sheets = &model.workbook.worksheets;
+        let sheets: Vec<_> = sheets
+            .iter()
+            .map(|s| (s.name.clone(), s.sheet_id))
+            .collect();
+        let original = Original::read(path, &sheets);
+        for id in original.iter().flat_map(Original::grid_lines) {
+            if let Some(at) = sheets.iter().position(|(_, i)| *i == id) {
+                model.set_show_grid_lines(at as u32, true)?;
+            }
+        }
         let mut session = EditSession::new(model, locale);
-        session.original = Original::read(path, &session.sheets_by_name());
+        session.original = original;
+        session.cell_protection = prepared.protection;
         Ok(session)
     }
 
@@ -288,6 +303,7 @@ impl EditSession {
             moved: BTreeSet::new(),
             stepped: None,
             original: None,
+            cell_protection: false,
         }
     }
 
@@ -998,6 +1014,10 @@ impl EditSession {
             .and_then(|()| match &self.original {
                 Some(o) => o.write(&self.placed(o, filters), &tmp),
                 None => Ok(()),
+            })
+            .and_then(|()| match self.cell_protection {
+                true => keep::restore_protection(&tmp),
+                false => Ok(()),
             })
             .and_then(|()| std::fs::rename(&tmp, path).map_err(|e| e.to_string()))
             .inspect_err(|_| {
