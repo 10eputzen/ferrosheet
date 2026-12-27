@@ -1263,7 +1263,7 @@ dependencies = [
 
 [[package]]
 name = "ferrosheet"
-version = "0.14.1"
+version = "0.15.0"
 dependencies = [
  "ed25519-compact",
  "eframe",
@@ -1281,7 +1281,7 @@ dependencies = [
 
 [[package]]
 name = "ferrosheet-core"
-version = "0.14.1"
+version = "0.15.0"
 dependencies = [
  "calamine",
  "cfb",
