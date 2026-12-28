@@ -1,5 +1,6 @@
 //! Opening workbooks in any supported format and loading sheets on demand.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt;
 use std::io::Cursor;
@@ -722,7 +723,13 @@ fn spreadsheet_format(path: &Path, bytes: &[u8]) -> Result<Format, LoadError> {
 fn open_checked(path: &Path, bytes: Vec<u8>) -> Result<Sheets<Cursor<Vec<u8>>>, LoadError> {
     let format = spreadsheet_format(path, &bytes)?;
     excel_rs_core::check(&bytes, format, &LIMITS)?;
-    let rs = Cursor::new(bytes);
+    // calamine rejects zip headers that differ in the time or the data descriptor flag,
+    // which some programs write. Settles these two only.
+    let aligned = match excel_rs_core::align_zip_headers(&bytes)? {
+        Cow::Owned(aligned) => Some(aligned),
+        Cow::Borrowed(_) => None,
+    };
+    let rs = Cursor::new(aligned.unwrap_or(bytes));
     let err = |e: calamine::Error| LoadError::from(e);
     Ok(match format {
         Format::Xls => {
