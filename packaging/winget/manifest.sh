@@ -9,7 +9,7 @@ setup=$2
 out=$3
 
 id=10eputzen.ferrosheet
-schema=1.10.0
+schema=1.28.0
 repo=https://github.com/10eputzen/ferrosheet
 url="$repo/releases/download/v$version/$(basename "$setup")"
 sha=$(sha256sum "$setup" | cut -d ' ' -f 1 | tr '[:lower:]' '[:upper:]')
@@ -66,6 +66,7 @@ PackageName: ferrosheet
 PackageUrl: $repo
 License: MIT OR Apache-2.0
 LicenseUrl: $repo#license
+PrivacyUrl: $repo/blob/v$version/README.md#install
 ShortDescription: Fast, lightweight spreadsheet viewer and light editor (xls, xlsx, xlsb, ods, csv)
 Tags:
 - csv
