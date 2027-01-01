@@ -1,4 +1,6 @@
 version: 2
+# Every pull request sends a mail, so updates come bundled: at most three a month.
+# Security updates arrive right away (repository setting).
 updates:
   - package-ecosystem: github-actions
     directory: /
@@ -7,10 +9,9 @@ updates:
     cooldown:
       default-days: 7
     groups:
-      # init and analyze must run the same version, single updates turn CodeQL red.
-      codeql:
-        patterns: ["github/codeql-action*"]
-  # Security updates arrive right away (repository setting); this groups the rest into one PR a month.
+      # Also keeps codeql-action init and analyze on the same version, single updates turn CodeQL red.
+      actions:
+        patterns: ["*"]
   - package-ecosystem: cargo
     directory: /
     schedule:
@@ -21,6 +22,6 @@ updates:
       # The egui crates only build together, so 0.x bumps must arrive in one PR.
       egui:
         patterns: ["egui*", "eframe", "epaint*", "emath", "ecolor"]
+      # All update types: most crates are 0.x, where a minor update counts as major.
       cargo:
         patterns: ["*"]
-        update-types: [minor, patch]

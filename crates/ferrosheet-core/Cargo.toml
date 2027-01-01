@@ -10,8 +10,8 @@ authors.workspace = true
 [dependencies]
 # Safety checks before calamine parses a file, and csv encoding and delimiter detection.
 # From the excel-rs repository at a fixed commit (not published on crates.io).
-excel-rs-core = { git = "https://github.com/10eputzen/excel-rs", rev = "c654da79ba40b4f618bc153ab1ac691ce60a752f", default-features = false }
-calamine = { version = "0.40", features = ["dates"] }
+excel-rs-core = { git = "https://github.com/10eputzen/excel-rs", rev = "8dadae37e929ac04228487e624cfd0504e744e69", default-features = false }
+calamine = { version = "0.41", features = ["dates"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 csv = "1"
 regex = "1"
@@ -21,7 +21,7 @@ ironcalc = "0.9.1"
 serde_json = "1"
 # Looks inside .xlsx files for parts saving would drop.
 # Reads the cell formats of .ods files (already a dependency of calamine).
-quick-xml = "0.42"
+quick-xml = "0.43"
 zip = { version = "9", default-features = false, features = ["deflate"] }
 cfb = "0.17"
 # PDF export: pure Rust, embeds a subset of the font.
@@ -34,4 +34,4 @@ epaint_default_fonts = "0.38"
 fontdb = { version = "0.24", default-features = false, features = ["std", "fs", "fontconfig"] }
 
 [dev-dependencies]
-rust_xlsxwriter = "0.106"
+rust_xlsxwriter = "0.107"
