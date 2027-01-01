@@ -10,7 +10,7 @@ authors.workspace = true
 [dependencies]
 # Safety checks before calamine parses a file, and csv encoding and delimiter detection.
 # From the excel-rs repository at a fixed commit (not published on crates.io).
-excel-rs-core = { git = "https://github.com/10eputzen/excel-rs", rev = "8dadae37e929ac04228487e624cfd0504e744e69", default-features = false }
+excel-rs-core = { git = "https://github.com/10eputzen/excel-rs", rev = "5847906243af00e2686ca32a5bc62ad5acc8fee1", default-features = false }
 calamine = { version = "0.41", features = ["dates"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 csv = "1"
