@@ -551,6 +551,24 @@ dependencies = [
  "atoi_simd",
  "byteorder",
  "cfb",
+ "codepage",
+ "encoding_rs",
+ "fast-float2",
+ "log",
+ "quick-xml 0.42.0",
+ "serde",
+ "zip",
+]
+
+[[package]]
+name = "calamine"
+version = "0.41.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a863fe11fe52c6219fa87ebd17ed30b212fd8a2d5275ab20762595417a94bfc6"
+dependencies = [
+ "atoi_simd",
+ "byteorder",
+ "cfb",
  "chrono",
  "codepage",
  "encoding_rs",
@@ -1207,7 +1225,7 @@ name = "excel-rs-core"
 version = "0.1.0"
 source = "git+https://github.com/10eputzen/excel-rs?rev=c654da79ba40b4f618bc153ab1ac691ce60a752f#c654da79ba40b4f618bc153ab1ac691ce60a752f"
 dependencies = [
- "calamine",
+ "calamine 0.40.0",
  "cfb",
  "csv",
  "encoding_rs",
@@ -1283,7 +1301,7 @@ dependencies = [
 name = "ferrosheet-core"
 version = "0.15.1"
 dependencies = [
- "calamine",
+ "calamine 0.41.0",
  "cfb",
  "chrono",
  "csv",
